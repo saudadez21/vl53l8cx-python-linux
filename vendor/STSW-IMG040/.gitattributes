@@ -1,0 +1,4 @@
+# Preserve the upstream archive's bytes, including CRLF and whitespace.
+/inc/*.h -text -whitespace
+/src/*.c -text -whitespace
+/LICENSE.txt -text -whitespace

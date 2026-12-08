@@ -8,12 +8,17 @@ version = "0.1.0.dev0"
 description = "Linux userspace driver project for the ST VL53L8CX ToF sensor"
 readme = "README.md"
 requires-python = ">=3.13"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT AND BSD-3-Clause-Clear"
+license-files = [
+    "LICENSE",
+    "vendor/STSW-IMG040/LICENSE.txt",
+    "vendor/STSW-IMG040/LICENSE-SLA0103.txt",
+]
 classifiers = [
     "Development Status :: 2 - Pre-Alpha",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: Implementation :: CPython",
 ]
 dependencies = []
 
@@ -26,6 +31,22 @@ Repository = "https://github.com/saudadez21/vl53l8cx-python-linux"
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false
+
+[[tool.setuptools.ext-modules]]
+name = "vl53l8cx._native"
+sources = [
+    "native/module.c",
+    "native/platform.c",
+    "native/i2c.c",
+    "vendor/STSW-IMG040/src/vl53l8cx_api.c",
+]
+include-dirs = ["native", "vendor/STSW-IMG040/inc"]
+depends = [
+    "native/platform.h",
+    "vendor/STSW-IMG040/inc/vl53l8cx_api.h",
+    "vendor/STSW-IMG040/inc/vl53l8cx_buffers.h",
+]
+extra-compile-args = ["-Wall", "-Wextra"]
 
 [tool.ruff]
 line-length = 88
