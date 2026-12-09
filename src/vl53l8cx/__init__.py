@@ -3,8 +3,9 @@
 from os import PathLike
 
 from . import _native
+from .sensor import VL53L8CX, RangingFrame
 
-__all__ = ["probe_i2c"]
+__all__ = ["VL53L8CX", "RangingFrame", "probe_i2c"]
 
 
 def probe_i2c(device: str | PathLike[str], *, address: int = 0x29) -> bool:

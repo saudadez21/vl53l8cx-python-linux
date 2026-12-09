@@ -1,9 +1,9 @@
 # Cubie A7S with a Pololu #3419 carrier
 
 This guide applies to the Radxa Cubie A7S 30-pin header and the Pololu #3419
-VL53L8CX carrier. The I2C and SPI device nodes were verified on Debian 13
-(aarch64) with Radxa's Linux 6.6 kernel. Sensor detection and ranging on this
-setup are pending validation.
+VL53L8CX carrier. I2C detection and 4x4 and 8x8 ranging at a 5 Hz setting
+were verified with five-wire wiring on a Cubie A7S running Debian 13
+(aarch64) with Radxa's Linux 6.6 kernel. SPI communication is pending.
 
 ## Power and wiring
 
@@ -53,5 +53,5 @@ The TWI7 overlay configures 400 kHz. The SPI overlay routes chip select 0.
 Keep SPI leads shorter than 8 cm.
 [Pololu SPI wiring guidance](https://www.pololu.com/product/3419)
 
-After reboot, check the device path and user permissions.
-[Linux device access](../hardware.md#check-device-access)
+After reboot, [check the device path and permissions](../hardware.md#check-device-access).
+Then try [I2C ranging](../ranging.md) with the TWI7 device.

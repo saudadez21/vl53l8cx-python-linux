@@ -38,11 +38,13 @@ sources = [
     "native/module.c",
     "native/platform.c",
     "native/i2c.c",
+    "native/sensor.c",
     "vendor/STSW-IMG040/src/vl53l8cx_api.c",
 ]
 include-dirs = ["native", "vendor/STSW-IMG040/inc"]
 depends = [
     "native/platform.h",
+    "native/sensor.h",
     "vendor/STSW-IMG040/inc/vl53l8cx_api.h",
     "vendor/STSW-IMG040/inc/vl53l8cx_buffers.h",
 ]

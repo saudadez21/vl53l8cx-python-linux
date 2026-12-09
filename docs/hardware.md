@@ -33,6 +33,25 @@ ls -l /dev/i2c-*
 `i2cdetect -l` lists adapters without scanning addresses. The command is
 provided by the `i2c-tools` package on Debian-based systems.
 
+### Detect a VL53L8CX
+
+After wiring and [checking device access](#check-device-access), call
+`probe_i2c(device, address=0x29)`. Pass the Linux device path as a string or
+path-like object. The optional address is a 7-bit integer from `0x08`
+through `0x77`.
+
+- `True` means the device returned the IDs expected by the ST driver.
+- `False` means the device replied with different IDs.
+- An `OSError` indicates an open or bus error. Check the device path,
+  permissions, and wiring if the sensor does not acknowledge its address.
+- Out-of-range addresses raise `ValueError`. Invalid argument types raise
+  `TypeError`.
+
+Each call opens and closes its own adapter descriptor. The ST detection
+sequence selects the ID register page and returns to the ULD's normal page.
+Run the probe when the sensor is idle. It only checks the device identity.
+See the [command-line example](../examples/probe_i2c.py).
+
 ## SPI
 
 Enable the SPI controller and a `spidev` device on the chip select you wired,
@@ -86,5 +105,6 @@ i2cdetect -F 1
 | The sensor does not respond over I2C | Verify power, common ground, interface selection, SDA/SCL routing, pull-ups, and the 7-bit address. Other sensors on the same bus need distinct addresses. |
 | SPI transfers do not return the expected data | Verify power, common ground, interface selection, MOSI/MISO routing, the selected CS line, SPI mode, and clock speed. |
 
-These checks cover Linux device nodes, permissions, and adapter
-capabilities. Sensor detection and ranging remain pending for this library.
+Use the [I2C probe](#detect-a-vl53l8cx) to verify that the sensor responds at
+the selected address, then follow the [I2C ranging guide](ranging.md).
+The SPI driver is planned.

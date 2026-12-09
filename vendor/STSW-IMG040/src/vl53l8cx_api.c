@@ -683,7 +683,7 @@ uint8_t vl53l8cx_stop_ranging(
 
 	        	if(timeout > (uint16_t)500)
 				{
-					status |= tmp;
+					status |= (uint8_t)VL53L8CX_STATUS_TIMEOUT_ERROR;
 					break;
 				}
         	}
@@ -693,8 +693,9 @@ uint8_t vl53l8cx_stop_ranging(
 	status |= VL53L8CX_RdByte(&(p_dev->platform), 0x6, &tmp);
 	if((tmp & (uint8_t)0x80) != (uint8_t)0){
 		status |= VL53L8CX_RdByte(&(p_dev->platform), 0x7, &tmp);
-		if((tmp != (uint8_t)0x84) && (tmp != (uint8_t)0x85)){
-		   status |= tmp;
+		if((status == VL53L8CX_STATUS_OK)
+				&& (tmp != (uint8_t)0x84) && (tmp != (uint8_t)0x85)){
+			status = VL53L8CX_MCU_ERROR;
 		}
 	}
 

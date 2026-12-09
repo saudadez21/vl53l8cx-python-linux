@@ -2,8 +2,9 @@
 
 ## Development setup
 
-From a checkout of the repository, create a virtual environment with Python
-3.13 and install the project and its development dependencies.
+From a checkout of the repository, install a C compiler, CPython development
+headers, and Linux userspace headers. Create a virtual environment with
+CPython 3.13 and install the project and its development dependencies.
 
 ```sh
 python3.13 -m venv .venv
@@ -20,15 +21,22 @@ ruff format --check .
 python -m pytest
 ```
 
-The installation test checks that the installed package can be imported
-as `vl53l8cx`. Pytest excludes tests marked `hardware` by default.
+The default suite exercises import, I2C errors and descriptor cleanup,
+frame conversion, and timeouts. To test detection and ranging with a
+connected sensor, set `VL53L8CX_I2C_DEVICE` to its adapter and explicitly
+select the hardware tests.
+
+```sh
+VL53L8CX_I2C_DEVICE=/dev/i2c-7 python -m pytest -m hardware
+```
 
 ## Build artifacts
 
 Run `python -m build` from the repository root to build a source distribution
 and a wheel from it. Both artifacts are written to `dist/`. The source
-distribution includes the documentation and tests. The current wheel is
-pure Python and includes the MIT license.
+distribution includes the C sources, documentation, and tests. The wheel
+contains a platform-specific CPython extension. Both distributions include
+the project's MIT license and the bundled ULD's ST license notices.
 
 ## Test an installed wheel
 

@@ -1,28 +1,45 @@
 # vl53l8cx-python-linux
 
-Python library in development for reading multizone distance measurements
-from the ST VL53L8CX time-of-flight sensor on Linux. The driver is planned
-to support I2C and SPI.
+Linux driver for the ST VL53L8CX multizone time-of-flight sensor. The current
+development version detects sensors and reads 4x4 or 8x8 distance frames
+over I2C. SPI support is planned.
 
 ## Requirements and support
 
-The current package installs on Linux with Python 3.13 or newer. The
-hardware setup requires a VL53L8CX sensor board and a Linux board with an
-enabled I2C or SPI interface. Linux bus access has been checked on the
-initial validation board, the Cubie A7S. Sensor detection and ranging are
-pending.
+The package requires Linux and CPython 3.13 or newer. You need a VL53L8CX
+carrier and access to its Linux I2C adapter. The Cubie A7S has been tested
+with both resolutions. See the [hardware guide](docs/hardware.md) for
+wiring and device permissions.
 
 ## Installation
 
-From a checkout of this repository, install the development package in a
-virtual environment and check that Python can import it.
+To install from a checkout, have a C compiler, CPython development headers,
+and Linux userspace headers available. Install into a virtual environment.
 
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
-python -c "import vl53l8cx"
 ```
+
+## Read a distance frame
+
+Use the I2C adapter path for your board. This example uses the Cubie A7S
+TWI7 adapter and the sensor's default 7-bit address.
+
+```python
+from vl53l8cx import VL53L8CX
+
+with VL53L8CX("/dev/i2c-7") as sensor:
+    sensor.start()
+    frame = sensor.read()
+    print(frame.distance_mm)
+    print(frame.target_status)
+```
+
+The example reads one 4x4 frame and releases the adapter on exit.
+See [I2C ranging](docs/ranging.md) for configuration, timeout behavior, and
+how to interpret the result.
 
 ## Documentation
 
@@ -39,4 +56,5 @@ and documentation expectations for changes.
 
 ## License
 
-Project code is available under the [MIT License](LICENSE).
+Project code is available under the [MIT License](LICENSE). The bundled
+ST driver is available under the [ST Clear BSD license](vendor/STSW-IMG040/LICENSE-SLA0103.txt).

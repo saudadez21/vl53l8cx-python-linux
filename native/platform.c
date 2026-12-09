@@ -3,6 +3,7 @@
 #include "platform.h"
 
 #include <errno.h>
+#include <stdbool.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
@@ -18,6 +19,66 @@ static uint8_t uld_status(VL53L8CX_Platform *platform, int error)
         platform->io_error = error;
     }
     return VL53L8CX_STATUS_ERROR;
+}
+
+static bool valid_ranging_frame(const uint8_t *data, uint32_t size, uint8_t zones)
+{
+    enum { DISTANCE = 1U, STATUS = 2U, COUNT = 4U };
+    unsigned int fields = 0;
+    if (size < 24 || size % 4 != 0) {
+        return false;
+    }
+
+    /* Follow the ULD's block boundaries before its parser copies block data. */
+    for (uint32_t offset = 16; offset < size;) {
+        if (offset % 4 != 0 || size - offset < 4) {
+            return false;
+        }
+        const uint8_t *wire = data + offset;
+        const union Block_header header = {
+            .bytes = ((uint32_t)wire[0] << 24) | ((uint32_t)wire[1] << 16) |
+                     ((uint32_t)wire[2] << 8) | wire[3],
+        };
+        uint32_t type = header.type;
+        uint32_t payload = header.size;
+        if (type > 1 && type < 13) {
+            payload *= type;
+        }
+
+        uint32_t remaining = size - offset - 4;
+        unsigned int field = 0;
+        uint32_t expected = zones;
+        switch (header.idx) {
+        case VL53L8CX_DISTANCE_IDX:
+            field = DISTANCE;
+            expected *= sizeof(int16_t);
+            break;
+        case VL53L8CX_TARGET_STATUS_IDX:
+            field = STATUS;
+            break;
+        case VL53L8CX_NB_TARGET_DETECTED_IDX:
+            field = COUNT;
+            break;
+        case VL53L8CX_METADATA_IDX:
+            /* The ULD reads the silicon temperature at offset + 12. */
+            if (payload < 9 || payload > remaining) {
+                return false;
+            }
+            break;
+        default:
+            /* The ULD skips opaque footer words without reading a payload. */
+            if (offset < size - 8 && payload > remaining) {
+                return false;
+            }
+            break;
+        }
+        if (field && ((fields & field) || payload != expected || payload > remaining)) {
+            return false;
+        }
+        fields |= field;
+        offset += 4 + payload;
+    }
+    return fields == (DISTANCE | STATUS | COUNT);
 }
 
 int vl53l8cx_platform_close(VL53L8CX_Platform *platform)
@@ -50,6 +111,14 @@ uint8_t VL53L8CX_RdMulti(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *dat
     int error = platform->transport == NULL
                     ? EBADF
                     : platform->transport->read(platform, reg, data, size);
+    if (error == 0 && platform->frame_zones != 0 &&
+        !valid_ranging_frame(data, size, platform->frame_zones)) {
+        error = EPROTO;
+    }
+    if (error != 0 && size != 0) {
+        /* Some ULD routines still process the read buffer on failure. */
+        memset(data, 0, size);
+    }
     return uld_status(platform, error);
 }
 

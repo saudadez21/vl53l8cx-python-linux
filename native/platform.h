@@ -4,6 +4,13 @@
 #include <stdint.h>
 
 #define VL53L8CX_NB_TARGET_PER_ZONE 1U
+/* Keep the enabled result fields in sync with valid_ranging_frame(). */
+#define VL53L8CX_DISABLE_AMBIENT_PER_SPAD
+#define VL53L8CX_DISABLE_NB_SPADS_ENABLED
+#define VL53L8CX_DISABLE_SIGNAL_PER_SPAD
+#define VL53L8CX_DISABLE_RANGE_SIGMA_MM
+#define VL53L8CX_DISABLE_REFLECTANCE_PERCENT
+#define VL53L8CX_DISABLE_MOTION_INDICATOR
 
 typedef struct vl53l8cx_platform VL53L8CX_Platform;
 
@@ -22,6 +29,8 @@ struct vl53l8cx_platform {
     int io_error;
     /* The ULD stores the I2C address shifted left by one bit. */
     uint16_t address;
+    /* Nonzero while the ULD is reading a complete ranging frame. */
+    uint8_t frame_zones;
 };
 
 int vl53l8cx_i2c_open(VL53L8CX_Platform *platform, const char *device,
