@@ -40,9 +40,9 @@ int vl53l8cx_platform_close(VL53L8CX_Platform *platform);
 uint8_t VL53L8CX_RdByte(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *value);
 uint8_t VL53L8CX_WrByte(VL53L8CX_Platform *platform, uint16_t reg, uint8_t value);
 uint8_t VL53L8CX_RdMulti(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
-                        uint32_t size);
+                         uint32_t size);
 uint8_t VL53L8CX_WrMulti(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
-                        uint32_t size);
+                         uint32_t size);
 uint8_t VL53L8CX_WaitMs(VL53L8CX_Platform *platform, uint32_t milliseconds);
 void VL53L8CX_SwapBuffer(uint8_t *buffer, uint16_t size);
 

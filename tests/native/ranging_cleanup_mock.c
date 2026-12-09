@@ -37,8 +37,8 @@ static int mock_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
     return 0;
 }
 
-static int mock_write(VL53L8CX_Platform *platform, uint16_t reg,
-                      const uint8_t *data, uint32_t size)
+static int mock_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t *data,
+                      uint32_t size)
 {
     (void)platform;
     (void)reg;
@@ -86,7 +86,7 @@ uint8_t __wrap_vl53l8cx_init(VL53L8CX_Configuration *device)
 }
 
 uint8_t __wrap_vl53l8cx_set_resolution(VL53L8CX_Configuration *device,
-                                      uint8_t resolution)
+                                       uint8_t resolution)
 {
     (void)device;
     (void)resolution;
@@ -94,7 +94,7 @@ uint8_t __wrap_vl53l8cx_set_resolution(VL53L8CX_Configuration *device,
 }
 
 uint8_t __wrap_vl53l8cx_set_ranging_frequency_hz(VL53L8CX_Configuration *device,
-                                               uint8_t frequency)
+                                                 uint8_t frequency)
 {
     (void)device;
     (void)frequency;

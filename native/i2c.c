@@ -34,9 +34,8 @@ static int i2c_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
     }
 
     for (uint32_t offset = 0; offset < size;) {
-        uint16_t length = size - offset > I2C_CHUNK_SIZE
-                              ? I2C_CHUNK_SIZE
-                              : (uint16_t)(size - offset);
+        uint16_t length =
+            size - offset > I2C_CHUNK_SIZE ? I2C_CHUNK_SIZE : (uint16_t)(size - offset);
         uint16_t first = reg + offset;
         uint8_t address_bytes[] = {(uint8_t)(first >> 8), (uint8_t)first};
         uint16_t address7 = platform->address >> 1;
@@ -53,8 +52,8 @@ static int i2c_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
     return 0;
 }
 
-static int i2c_write(VL53L8CX_Platform *platform, uint16_t reg,
-                     const uint8_t *data, uint32_t size)
+static int i2c_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t *data,
+                     uint32_t size)
 {
     if (size > (uint32_t)UINT16_MAX + 1U - reg) {
         return EINVAL;
@@ -62,9 +61,8 @@ static int i2c_write(VL53L8CX_Platform *platform, uint16_t reg,
 
     uint8_t payload[2 + I2C_CHUNK_SIZE];
     for (uint32_t offset = 0; offset < size;) {
-        uint16_t length = size - offset > I2C_CHUNK_SIZE
-                              ? I2C_CHUNK_SIZE
-                              : (uint16_t)(size - offset);
+        uint16_t length =
+            size - offset > I2C_CHUNK_SIZE ? I2C_CHUNK_SIZE : (uint16_t)(size - offset);
         uint16_t first = reg + offset;
         payload[0] = (uint8_t)(first >> 8);
         payload[1] = (uint8_t)first;
@@ -89,8 +87,7 @@ static const vl53l8cx_transport_ops i2c_transport = {
     .write = i2c_write,
 };
 
-int vl53l8cx_i2c_open(VL53L8CX_Platform *platform, const char *device,
-                      uint8_t address7)
+int vl53l8cx_i2c_open(VL53L8CX_Platform *platform, const char *device, uint8_t address7)
 {
     if (platform->transport != NULL) {
         return EBUSY;

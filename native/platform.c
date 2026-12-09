@@ -49,28 +49,28 @@ static bool valid_ranging_frame(const uint8_t *data, uint32_t size, uint8_t zone
         unsigned int field = 0;
         uint32_t expected = zones;
         switch (header.idx) {
-        case VL53L8CX_DISTANCE_IDX:
-            field = DISTANCE;
-            expected *= sizeof(int16_t);
-            break;
-        case VL53L8CX_TARGET_STATUS_IDX:
-            field = STATUS;
-            break;
-        case VL53L8CX_NB_TARGET_DETECTED_IDX:
-            field = COUNT;
-            break;
-        case VL53L8CX_METADATA_IDX:
-            /* The ULD reads the silicon temperature at offset + 12. */
-            if (payload < 9 || payload > remaining) {
-                return false;
-            }
-            break;
-        default:
-            /* The ULD skips opaque footer words without reading a payload. */
-            if (offset < size - 8 && payload > remaining) {
-                return false;
-            }
-            break;
+            case VL53L8CX_DISTANCE_IDX:
+                field = DISTANCE;
+                expected *= sizeof(int16_t);
+                break;
+            case VL53L8CX_TARGET_STATUS_IDX:
+                field = STATUS;
+                break;
+            case VL53L8CX_NB_TARGET_DETECTED_IDX:
+                field = COUNT;
+                break;
+            case VL53L8CX_METADATA_IDX:
+                /* The ULD reads the silicon temperature at offset + 12. */
+                if (payload < 9 || payload > remaining) {
+                    return false;
+                }
+                break;
+            default:
+                /* The ULD skips opaque footer words without reading a payload. */
+                if (offset < size - 8 && payload > remaining) {
+                    return false;
+                }
+                break;
         }
         if (field && ((fields & field) || payload != expected || payload > remaining)) {
             return false;
@@ -106,7 +106,7 @@ uint8_t VL53L8CX_WrByte(VL53L8CX_Platform *platform, uint16_t reg, uint8_t value
 }
 
 uint8_t VL53L8CX_RdMulti(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
-                        uint32_t size)
+                         uint32_t size)
 {
     int error = platform->transport == NULL
                     ? EBADF
@@ -123,7 +123,7 @@ uint8_t VL53L8CX_RdMulti(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *dat
 }
 
 uint8_t VL53L8CX_WrMulti(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
-                        uint32_t size)
+                         uint32_t size)
 {
     int error = platform->transport == NULL
                     ? EBADF
@@ -152,8 +152,7 @@ void VL53L8CX_SwapBuffer(uint8_t *buffer, uint16_t size)
 {
     /* Swap between 32-bit big-endian wire words and host byte order. */
     while (size >= sizeof(uint32_t)) {
-        uint32_t word = ((uint32_t)buffer[0] << 24) |
-                        ((uint32_t)buffer[1] << 16) |
+        uint32_t word = ((uint32_t)buffer[0] << 24) | ((uint32_t)buffer[1] << 16) |
                         ((uint32_t)buffer[2] << 8) | buffer[3];
         memcpy(buffer, &word, sizeof(word));
         buffer += sizeof(word);

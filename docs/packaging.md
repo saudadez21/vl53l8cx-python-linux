@@ -18,8 +18,13 @@ Run lint, format, and test checks before submitting changes.
 ```sh
 ruff check .
 ruff format --check .
+pre-commit run clang-format --all-files
 python -m pytest
 ```
+
+The `clang-format` hook checks the C sources and headers in `native/` and
+`tests/native/`. CI runs the same hook with the version pinned in
+`.pre-commit-config.yaml`.
 
 The default suite exercises import, I2C errors and descriptor cleanup,
 frame conversion, and timeouts. To test detection and ranging with a
@@ -49,9 +54,9 @@ python -m pip install --force-reinstall --no-deps dist/*.whl
 python -m pytest
 ```
 
-The GitHub Actions workflow is configured to run Ruff, build the
-distribution, and test the installed wheel on Ubuntu 24.04 with Python 3.13
-on x86_64 and aarch64.
+The GitHub Actions workflow runs Ruff and `clang-format`, builds the
+distribution, and tests the installed wheel on Ubuntu 24.04 with Python
+3.13 on x86_64 and aarch64.
 
 ## Documentation in feature PRs
 

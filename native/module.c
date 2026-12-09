@@ -6,8 +6,8 @@
 #include "sensor.h"
 #include "vl53l8cx_api.h"
 
-int vl53l8cx_parse_i2c_args(PyObject *args, const char *format,
-                           PyObject **filename, uint8_t *address)
+int vl53l8cx_parse_i2c_args(PyObject *args, const char *format, PyObject **filename,
+                            uint8_t *address)
 {
     PyObject *device_arg;
     PyObject *address_arg;
@@ -29,13 +29,13 @@ int vl53l8cx_parse_i2c_args(PyObject *args, const char *format,
     return PyUnicode_FSConverter(device_arg, filename) != 0;
 }
 
-PyObject *vl53l8cx_i2c_exception(PyObject *filename, const char *operation,
-                                 int error, uint8_t status)
+PyObject *vl53l8cx_i2c_exception(PyObject *filename, const char *operation, int error,
+                                 uint8_t status)
 {
     if (error != 0) {
         errno = error;
         return PyErr_SetFromErrnoWithFilename(PyExc_OSError,
-                                            PyBytes_AS_STRING(filename));
+                                              PyBytes_AS_STRING(filename));
     }
     return PyErr_Format(PyExc_OSError, "%s failed with ST ULD status %u on %R",
                         operation, (unsigned int)status, filename);

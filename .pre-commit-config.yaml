@@ -4,3 +4,11 @@ repos:
     hooks:
       - id: ruff-check
       - id: ruff-format
+  - repo: local
+    hooks:
+      - id: clang-format
+        name: clang-format
+        entry: clang-format --dry-run --Werror
+        language: python
+        additional_dependencies: [clang-format==19.1.7]
+        files: '^(native|tests/native)/.*\.[ch]$'

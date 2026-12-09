@@ -36,8 +36,7 @@ static bool failed(driver_result result)
 }
 
 /* Native operations and state transitions run while holding the sensor mutex. */
-static driver_result open_sensor(i2c_sensor *sensor, const char *path,
-                                 uint8_t address)
+static driver_result open_sensor(i2c_sensor *sensor, const char *path, uint8_t address)
 {
     driver_result result = {
         .operation = "open I2C adapter",
@@ -95,7 +94,7 @@ static driver_result close_sensor(i2c_sensor *sensor)
 }
 
 static driver_result start_sensor(i2c_sensor *sensor, uint8_t resolution,
-                                   uint8_t frequency_hz)
+                                  uint8_t frequency_hz)
 {
     sensor->config.platform.io_error = 0;
     driver_result result = {.operation = "set ranging resolution"};
@@ -128,8 +127,8 @@ static driver_result start_sensor(i2c_sensor *sensor, uint8_t resolution,
 
 static PyObject *raise_result(const i2c_sensor *sensor, driver_result result)
 {
-    return vl53l8cx_i2c_exception(sensor->filename, result.operation,
-                                 result.error, result.status);
+    return vl53l8cx_i2c_exception(sensor->filename, result.operation, result.error,
+                                  result.status);
 }
 
 static PyObject *sensor_new(PyTypeObject *type, PyObject *args, PyObject *kwargs)
@@ -146,7 +145,7 @@ static PyObject *sensor_new(PyTypeObject *type, PyObject *args, PyObject *kwargs
     if (!PyBytes_CheckExact(filename)) {
         /* A path-like object's bytes subclass can hold references to its owner. */
         PyObject *path_bytes = PyBytes_FromStringAndSize(PyBytes_AS_STRING(filename),
-                                                        PyBytes_GET_SIZE(filename));
+                                                         PyBytes_GET_SIZE(filename));
         Py_DECREF(filename);
         if (path_bytes == NULL) {
             return NULL;
@@ -165,7 +164,7 @@ static PyObject *sensor_new(PyTypeObject *type, PyObject *args, PyObject *kwargs
     const char *path = PyBytes_AS_STRING(filename);
     Py_BEGIN_ALLOW_THREADS
     /* The instance is not yet accessible from another thread. */
-    result = open_sensor(sensor, path, address);
+        result = open_sensor(sensor, path, address);
     Py_END_ALLOW_THREADS
     if (PyErr_CheckSignals() < 0) {
         Py_DECREF(sensor);
@@ -188,7 +187,7 @@ static void sensor_dealloc(PyObject *self)
         (void)close_sensor(sensor);
     } else {
         Py_BEGIN_ALLOW_THREADS
-        (void)close_sensor(sensor);
+            (void)close_sensor(sensor);
         Py_END_ALLOW_THREADS
     }
     Py_XDECREF(sensor->filename);
@@ -231,23 +230,23 @@ static PyObject *sensor_start(PyObject *self, PyObject *args)
     uint64_t generation = 0;
     driver_result result = {0};
     Py_BEGIN_ALLOW_THREADS
-    PyMutex_Lock(&sensor->mutex);
-    previous_state = sensor->state;
-    if (previous_state == SENSOR_IDLE) {
-        result = start_sensor(sensor, (uint8_t)resolution, (uint8_t)frequency_hz);
-        generation = sensor->generation;
-    }
-    PyMutex_Unlock(&sensor->mutex);
+        PyMutex_Lock(&sensor->mutex);
+        previous_state = sensor->state;
+        if (previous_state == SENSOR_IDLE) {
+            result = start_sensor(sensor, (uint8_t)resolution, (uint8_t)frequency_hz);
+            generation = sensor->generation;
+        }
+        PyMutex_Unlock(&sensor->mutex);
     Py_END_ALLOW_THREADS
     if (PyErr_CheckSignals() < 0) {
         if (previous_state == SENSOR_IDLE && !failed(result)) {
             Py_BEGIN_ALLOW_THREADS
-            PyMutex_Lock(&sensor->mutex);
-            /* A signal handler or another thread may have started a new session. */
-            if (sensor->generation == generation) {
-                (void)stop_sensor(sensor);
-            }
-            PyMutex_Unlock(&sensor->mutex);
+                PyMutex_Lock(&sensor->mutex);
+                /* A signal handler or another thread may have started a new session. */
+                if (sensor->generation == generation) {
+                    (void)stop_sensor(sensor);
+                }
+                PyMutex_Unlock(&sensor->mutex);
             Py_END_ALLOW_THREADS
         }
         return NULL;
@@ -309,27 +308,28 @@ static PyObject *sensor_read_if_ready(PyObject *self, PyObject *unused)
     sensor_state state;
 
     Py_BEGIN_ALLOW_THREADS
-    PyMutex_Lock(&sensor->mutex);
-    state = sensor->state;
-    if (state == SENSOR_RANGING) {
-        resolution = sensor->resolution;
-        sensor->config.platform.io_error = 0;
-        result.status = vl53l8cx_check_data_ready(&sensor->config, &ready);
-        result.error = sensor->config.platform.io_error;
-        if (!failed(result) && ready) {
-            result.operation = "read ranging data";
-            uint32_t size = sensor->config.data_read_size;
-            if (size < 24 || size > sizeof(sensor->config.temp_buffer) || size % 4) {
-                result.error = EPROTO;
-            } else {
-                sensor->config.platform.frame_zones = resolution;
-                result.status = vl53l8cx_get_ranging_data(&sensor->config, &frame);
-                sensor->config.platform.frame_zones = 0;
-                result.error = sensor->config.platform.io_error;
+        PyMutex_Lock(&sensor->mutex);
+        state = sensor->state;
+        if (state == SENSOR_RANGING) {
+            resolution = sensor->resolution;
+            sensor->config.platform.io_error = 0;
+            result.status = vl53l8cx_check_data_ready(&sensor->config, &ready);
+            result.error = sensor->config.platform.io_error;
+            if (!failed(result) && ready) {
+                result.operation = "read ranging data";
+                uint32_t size = sensor->config.data_read_size;
+                if (size < 24 || size > sizeof(sensor->config.temp_buffer) ||
+                    size % 4) {
+                    result.error = EPROTO;
+                } else {
+                    sensor->config.platform.frame_zones = resolution;
+                    result.status = vl53l8cx_get_ranging_data(&sensor->config, &frame);
+                    sensor->config.platform.frame_zones = 0;
+                    result.error = sensor->config.platform.io_error;
+                }
             }
         }
-    }
-    PyMutex_Unlock(&sensor->mutex);
+        PyMutex_Unlock(&sensor->mutex);
     Py_END_ALLOW_THREADS
 
     if (PyErr_CheckSignals() < 0) {
@@ -360,10 +360,10 @@ static PyObject *sensor_stop(PyObject *self, PyObject *unused)
     bool closed;
 
     Py_BEGIN_ALLOW_THREADS
-    PyMutex_Lock(&sensor->mutex);
-    closed = sensor->state == SENSOR_CLOSED;
-    result = stop_sensor(sensor);
-    PyMutex_Unlock(&sensor->mutex);
+        PyMutex_Lock(&sensor->mutex);
+        closed = sensor->state == SENSOR_CLOSED;
+        result = stop_sensor(sensor);
+        PyMutex_Unlock(&sensor->mutex);
     Py_END_ALLOW_THREADS
 
     if (PyErr_CheckSignals() < 0) {
@@ -386,9 +386,9 @@ static PyObject *sensor_close(PyObject *self, PyObject *unused)
     driver_result result;
 
     Py_BEGIN_ALLOW_THREADS
-    PyMutex_Lock(&sensor->mutex);
-    result = close_sensor(sensor);
-    PyMutex_Unlock(&sensor->mutex);
+        PyMutex_Lock(&sensor->mutex);
+        result = close_sensor(sensor);
+        PyMutex_Unlock(&sensor->mutex);
     Py_END_ALLOW_THREADS
 
     if (PyErr_CheckSignals() < 0) {
