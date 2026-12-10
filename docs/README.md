@@ -5,6 +5,7 @@
 - [Installation and current support](../README.md#installation)
 - [Linux hardware setup](hardware.md)
 - [Cubie A7S with the Pololu VL53L8CX carrier](hardware/cubie-a7s.md)
+- [I2C ranging](ranging.md)
 
 ## Development
 

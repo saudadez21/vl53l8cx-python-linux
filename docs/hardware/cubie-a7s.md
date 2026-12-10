@@ -1,9 +1,7 @@
 # Cubie A7S with a Pololu #3419 carrier
 
 This guide applies to the Radxa Cubie A7S 30-pin header and the Pololu #3419
-VL53L8CX carrier. The I2C and SPI device nodes were verified on Debian 13
-(aarch64) with Radxa's Linux 6.6 kernel. Sensor detection and ranging on this
-setup are pending validation.
+VL53L8CX carrier. SPI validation is pending.
 
 ## Power and wiring
 
@@ -53,5 +51,22 @@ The TWI7 overlay configures 400 kHz. The SPI overlay routes chip select 0.
 Keep SPI leads shorter than 8 cm.
 [Pololu SPI wiring guidance](https://www.pololu.com/product/3419)
 
-After reboot, check the device path and user permissions.
-[Linux device access](../hardware.md#check-device-access)
+After reboot, [check the device path and permissions](../hardware.md#check-device-access).
+Then try [I2C ranging](../ranging.md) with the TWI7 device.
+
+## I2C validation
+
+A Cubie A7S running Debian 13 (aarch64), Radxa's Linux 6.6 kernel, and
+CPython 3.13.5 detected a VL53L8CX and read 4x4 and 8x8 frames at 5 Hz. The
+test used five-wire I2C wiring, the board's 3.3 V rail, and TWI7 at 400 kHz.
+
+At the highest setting for each resolution, the application polled for 120
+seconds after five warm-up frames. Rates measure frames delivered to Python.
+
+| Resolution | Configured rate | Frames received | Host frames/s | Read errors |
+| --- | ---: | ---: | ---: | ---: |
+| 4x4 | 60 Hz | 6,909 | 57.57 | 0 |
+| 8x8 | 15 Hz | 1,794 | 14.95 | 0 |
+
+After each run, context-manager exit released the adapter descriptor. A new
+instance opened the sensor and read another frame.
