@@ -2,6 +2,7 @@
 
 #include <errno.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "sensor.h"
 #include "vl53l8cx_api.h"
@@ -33,9 +34,31 @@ PyObject *vl53l8cx_i2c_exception(PyObject *filename, const char *operation, int 
                                  uint8_t status)
 {
     if (error != 0) {
-        errno = error;
-        return PyErr_SetFromErrnoWithFilename(PyExc_OSError,
-                                              PyBytes_AS_STRING(filename));
+        if (error == EINTR && PyErr_CheckSignals() < 0) {
+            return NULL;
+        }
+
+        PyObject *detail = PyUnicode_DecodeLocale(strerror(error), "surrogateescape");
+        if (detail == NULL) {
+            return NULL;
+        }
+        PyObject *message = PyUnicode_FromFormat("%s: %U", operation, detail);
+        Py_DECREF(detail);
+        if (message == NULL) {
+            return NULL;
+        }
+        PyObject *path = PyUnicode_DecodeFSDefault(PyBytes_AS_STRING(filename));
+        if (path == NULL) {
+            Py_DECREF(message);
+            return NULL;
+        }
+
+        PyObject *exception =
+            PyObject_CallFunction(PyExc_OSError, "iNN", error, message, path);
+        if (exception != NULL) {
+            PyErr_SetRaisedException(exception);
+        }
+        return NULL;
     }
     return PyErr_Format(PyExc_OSError, "%s failed with ST ULD status %u on %R",
                         operation, (unsigned int)status, filename);
@@ -54,20 +77,23 @@ static PyObject *probe_i2c(PyObject *module, PyObject *args)
     VL53L8CX_Configuration sensor = {0};
     uint8_t alive = 0;
     uint8_t status = VL53L8CX_STATUS_OK;
+    const char *operation = "open I2C adapter";
     int error = vl53l8cx_i2c_open(&sensor.platform, path, address);
     if (error == 0) {
-        /* Keep the GIL across the ULD's page-select, read, and restore sequence. */
+        /* The caller coordinates access to the device during the ULD page switch. */
+        operation = "probe VL53L8CX";
         status = vl53l8cx_is_alive(&sensor, &alive);
         error = sensor.platform.io_error;
         int close_error = vl53l8cx_platform_close(&sensor.platform);
-        if (error == 0) {
+        if (error == 0 && close_error != 0) {
+            operation = "close I2C adapter";
             error = close_error;
         }
     }
 
     PyObject *result;
     if (error != 0 || status != VL53L8CX_STATUS_OK) {
-        result = vl53l8cx_i2c_exception(filename, "probe", error, status);
+        result = vl53l8cx_i2c_exception(filename, operation, error, status);
     } else {
         result = PyBool_FromLong(alive);
     }

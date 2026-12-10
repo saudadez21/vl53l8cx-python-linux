@@ -25,6 +25,7 @@ class VL53L8CX:
 
     Use the context manager to stop ranging and close the Linux adapter.
     Keep one owner per physical sensor for the lifetime of the instance.
+    If threads share an instance, serialize calls to start, read, stop, and close.
     """
 
     def __init__(self, device: str | PathLike[str], *, address: int = 0x29) -> None:

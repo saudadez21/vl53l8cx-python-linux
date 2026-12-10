@@ -47,6 +47,35 @@ static int mock_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t *
     return 0;
 }
 
+static int frame_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
+                      uint32_t size)
+{
+    if (reg != 0 || size == 1) {
+        return mock_read(platform, reg, data, size);
+    }
+
+    ssize_t received;
+    if (size == 4) {
+        /* Checking readiness peeks at the next frame without consuming it. */
+        off_t offset = lseek(platform->fd, 0, SEEK_CUR);
+        if (offset < 0) {
+            return errno;
+        }
+        received = pread(platform->fd, data, size, offset);
+    } else {
+        received = read(platform->fd, data, size);
+    }
+    if (received < 0) {
+        return errno;
+    }
+    return (uint32_t)received == size ? 0 : EIO;
+}
+
+static const vl53l8cx_transport_ops frame_transport = {
+    .read = frame_read,
+    .write = mock_write,
+};
+
 int __wrap_vl53l8cx_i2c_open(VL53L8CX_Platform *platform, const char *device,
                              uint8_t address7)
 {
@@ -60,22 +89,28 @@ int __wrap_vl53l8cx_i2c_open(VL53L8CX_Platform *platform, const char *device,
     interrupt_start = strcmp(device, "interrupt-start") == 0;
     notify_fd = -1;
     release_fd = -1;
+    const char *path = "/dev/null";
+    const char frame_prefix[] = "frame-stream:";
+    const vl53l8cx_transport_ops *transport = &mock_transport;
     int unexpected_go2_status;
-    if (sscanf(device, "stop-unexpected:%d", &unexpected_go2_status) == 1 &&
-        (unexpected_go2_status == 0 || unexpected_go2_status == 1)) {
+    if (strncmp(device, frame_prefix, sizeof(frame_prefix) - 1) == 0) {
+        path = device + sizeof(frame_prefix) - 1;
+        transport = &frame_transport;
+    } else if (sscanf(device, "stop-unexpected:%d", &unexpected_go2_status) == 1 &&
+               (unexpected_go2_status == 0 || unexpected_go2_status == 1)) {
         stop_go2_status = (uint8_t)unexpected_go2_status;
     } else if (!stop_timeout && !interrupt_start &&
                sscanf(device, "blocking-stop:%d:%d", &notify_fd, &release_fd) != 2) {
         return EINVAL;
     }
 
-    int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         return errno;
     }
     platform->fd = fd;
     platform->address = (uint16_t)address7 << 1;
-    platform->transport = &mock_transport;
+    platform->transport = transport;
     return 0;
 }
 
@@ -103,7 +138,15 @@ uint8_t __wrap_vl53l8cx_set_ranging_frequency_hz(VL53L8CX_Configuration *device,
 
 uint8_t __wrap_vl53l8cx_start_ranging(VL53L8CX_Configuration *device)
 {
-    (void)device;
+    if (device->platform.transport == &frame_transport) {
+        /* A two-byte fixture prefix supplies the size negotiated at startup. */
+        uint8_t size[2];
+        if (read(device->platform.fd, size, sizeof(size)) != sizeof(size)) {
+            return VL53L8CX_STATUS_ERROR;
+        }
+        device->data_read_size = ((uint32_t)size[0] << 8) | size[1];
+        device->streamcount = UINT8_MAX;
+    }
     if (interrupt_start) {
         interrupt_start = false;
         raise(SIGINT);

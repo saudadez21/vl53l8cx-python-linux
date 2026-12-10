@@ -47,10 +47,11 @@ through `0x77`.
 - Out-of-range addresses raise `ValueError`. Invalid argument types raise
   `TypeError`.
 
-Each call opens and closes its own adapter descriptor. The ST detection
-sequence selects the ID register page and returns to the ULD's normal page.
-Run the probe when the sensor is idle. It only checks the device identity.
-See the [command-line example](../examples/probe_i2c.py).
+Each call opens and closes its own adapter descriptor and temporarily
+changes the sensor's register page. Probe the sensor before opening a
+`VL53L8CX` instance or after closing it. Coordinate with other threads and
+processes that can access the same physical sensor. See the
+[command-line example](../examples/probe_i2c.py).
 
 ## SPI
 

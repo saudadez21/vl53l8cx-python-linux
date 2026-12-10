@@ -4,7 +4,7 @@ After [wiring the sensor and enabling I2C](hardware.md#i2c), create a
 `VL53L8CX` with the Linux adapter path. Its optional `address` is the
 7-bit integer address (`0x29` by default, valid from `0x08` through `0x77`).
 Construction opens the adapter, verifies the sensor ID, and uploads the ST
-firmware. To check the device identity alone, use
+firmware. To check the device identity before opening an instance, use
 [`probe_i2c`](hardware.md#detect-a-vl53l8cx).
 
 ```python
@@ -34,14 +34,19 @@ and [ranging mode](https://www.st.com/resource/en/user_manual/um3109-a-guide-for
 Call `stop()` before changing settings or starting again. `stop()` keeps
 the adapter open. The context manager calls `close()`, which attempts to
 stop any active session and closes the adapter even if stopping fails.
-Calling `close()` again is safe. Use one owner per physical sensor.
+Calling `close()` again is safe.
+
+Use one owner per physical sensor. If your application shares an instance
+across threads, serialize calls to `start()`, `read()`, `stop()`, and
+`close()`. A call to `read()` can poll repeatedly before it returns.
 
 `read(timeout=1.0)` polls for a frame. The timeout is in seconds, must be
 finite and nonnegative, and raises `TimeoutError` if no frame is ready.
 Pass zero for a single poll. A kernel I2C transaction already in progress
 can outlast the polling deadline. Invalid settings raise `ValueError`.
 Operations that require an open or running sensor raise `RuntimeError`
-in the wrong state. Adapter and sensor errors raise `OSError`.
+in the wrong state. Adapter and sensor errors raise `OSError` with the
+failed operation and device path. System errors also include `errno`.
 
 ## Interpret a frame
 

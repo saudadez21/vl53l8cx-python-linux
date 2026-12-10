@@ -31,7 +31,7 @@ def test_probe_rejects_embedded_nul_in_device_path(tmp_path: Path) -> None:
 def test_probe_preserves_open_error_and_device_path(tmp_path: Path) -> None:
     device = tmp_path / "missing"
 
-    with pytest.raises(FileNotFoundError) as error:
+    with pytest.raises(FileNotFoundError, match="open I2C adapter:") as error:
         probe_i2c(device)
 
     assert error.value.errno == errno.ENOENT

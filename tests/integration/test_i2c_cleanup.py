@@ -5,11 +5,12 @@ import signal
 import subprocess
 import sysconfig
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import closing, contextmanager, suppress
 from gc import collect
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from select import select
+from struct import pack
 from threading import Thread
 from types import ModuleType
 from weakref import ref
@@ -23,7 +24,7 @@ from vl53l8cx import sensor as sensor_module
 @pytest.fixture(scope="module")
 def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
     root = Path(__file__).resolve().parents[2]
-    output = tmp_path_factory.mktemp("ranging-cleanup")
+    output = tmp_path_factory.mktemp("i2c-native")
     module = output / f"_native{sysconfig.get_config_var('EXT_SUFFIX')}"
     compiler = shlex.split(os.environ.get("CC") or sysconfig.get_config_var("CC"))
     wraps = [
@@ -34,7 +35,7 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
         "vl53l8cx_start_ranging",
         "nanosleep",
     ]
-    # Link the real extension, platform and ULD stop code, replacing only
+    # Link the real extension, platform and ULD, replacing only
     # adapter access, firmware setup, start, and waits.
     subprocess.run(
         [
@@ -69,6 +70,110 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
     return extension
 
 
+def _block_header(index: int, count: int, element_type: int = 0) -> bytes:
+    return pack(">I", (index << 16) | (count << 4) | element_type)
+
+
+def _wire_payload(payload: bytes) -> bytes:
+    return b"".join(payload[i : i + 4][::-1] for i in range(0, len(payload), 4))
+
+
+def _expected_frame(zones: int) -> tuple[tuple[int, ...], ...]:
+    return (
+        (-1, *range(250, 250 + zones - 1)),
+        (255, 9) + (5,) * (zones - 2),
+        (0, 2) + (1,) * (zones - 2),
+    )
+
+
+def _wire_frame(zones: int, stream: int) -> bytes:
+    distances, statuses, counts = _expected_frame(zones)
+    frame_id_word = b"\0\0\x41\x23"
+    return b"".join(
+        (
+            bytes((stream, 0x05, 0x05, 0x10)) + bytes(4) + frame_id_word + bytes(4),
+            _block_header(0, 0, 13),  # Start marker
+            _block_header(0x54B4, 12) + bytes(12),  # Metadata
+            _block_header(0x54C0, 4) + bytes(4),  # Common data
+            _block_header(0xDB84, zones, 1) + _wire_payload(bytes(counts)),
+            _block_header(0xDF44, zones, 2)
+            + _wire_payload(
+                pack(f"<{zones}h", *(distance * 4 for distance in distances))
+            ),
+            _block_header(0xE084, zones, 1) + _wire_payload(bytes((6, *statuses[1:]))),
+            b"\0\0\x0f\xf0" + frame_id_word,  # Opaque footer words
+        )
+    )
+
+
+def _frame_device(path: Path, frame_size: int, *frames: bytes) -> str:
+    path.write_bytes(pack(">H", frame_size) + b"".join(frames))
+    return f"frame-stream:{path}"
+
+
+@pytest.mark.parametrize("zones", [16, 64])
+def test_native_decodes_wire_frame(
+    native: ModuleType, tmp_path: Path, zones: int
+) -> None:
+    frame = _wire_frame(zones, stream=1)
+    device = _frame_device(tmp_path / "frames", len(frame), frame)
+
+    with closing(native.I2CSensor(device, 0x29)) as sensor:
+        sensor.start(zones, 5)
+        assert sensor.read_if_ready() == _expected_frame(zones)
+
+
+@pytest.mark.parametrize(
+    ("offset", "header", "error_number"),
+    [
+        pytest.param(20, _block_header(0x54B4, 8), errno.EPROTO, id="short-metadata"),
+        pytest.param(36, _block_header(0x54C0, 255), errno.EPROTO, id="large-block"),
+        pytest.param(64, _block_header(0xDF44, 17, 2), errno.EPROTO, id="wrong-length"),
+        pytest.param(-28, _block_header(0xDB84, 16, 1), errno.EPROTO, id="duplicate"),
+        pytest.param(-28, _block_header(0, 16, 1), errno.EPROTO, id="missing"),
+        pytest.param(-8, _block_header(0x54B4, 12), errno.EPROTO, id="footer-boundary"),
+        pytest.param(-4, b"\0\0\x42\x23", None, id="footer-id"),
+    ],
+)
+def test_native_rejects_damaged_frame_and_reads_next(
+    native: ModuleType,
+    tmp_path: Path,
+    offset: int,
+    header: bytes,
+    error_number: int | None,
+) -> None:
+    damaged = bytearray(_wire_frame(16, stream=1))
+    offset %= len(damaged)
+    damaged[offset : offset + len(header)] = header
+    good = _wire_frame(16, stream=2)
+    device = _frame_device(tmp_path / "frames", len(good), bytes(damaged), good)
+
+    with closing(native.I2CSensor(device, 0x29)) as sensor:
+        sensor.start(16, 5)
+        with pytest.raises(OSError, match="read ranging data") as failure:
+            sensor.read_if_ready()
+        assert failure.value.errno == error_number
+        assert sensor.read_if_ready() == _expected_frame(16)
+
+
+def test_native_short_frame_transfer_recovers(
+    native: ModuleType, tmp_path: Path
+) -> None:
+    path = tmp_path / "frames"
+    frame = _wire_frame(16, stream=1)
+    device = _frame_device(path, len(frame), frame[:-4])
+
+    with closing(native.I2CSensor(device, 0x29)) as sensor:
+        sensor.start(16, 5)
+        with pytest.raises(OSError, match="read ranging data") as failure:
+            sensor.read_if_ready()
+        assert failure.value.errno == errno.EIO
+
+        with path.open("ab") as stream:
+            stream.write(_wire_frame(16, stream=2))
+        assert sensor.read_if_ready() == _expected_frame(16)
+
+
 def test_unacknowledged_stop_reports_failure_and_close_releases_fd(
     native: ModuleType,
 ) -> None:
@@ -77,7 +182,7 @@ def test_unacknowledged_stop_reports_failure_and_close_releases_fd(
     sensor = native.I2CSensor("stop-timeout", 0x29)
     try:
         sensor.start(16, 5)
-        with pytest.raises(TimeoutError) as stop_error:
+        with pytest.raises(TimeoutError, match="stop ranging:") as stop_error:
             sensor.stop()
         assert stop_error.value.errno == errno.ETIMEDOUT
         with pytest.raises(RuntimeError, match="stop the current ranging session"):
