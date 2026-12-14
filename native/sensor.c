@@ -1,0 +1,267 @@
+#include <Python.h>
+
+#include "sensor.h"
+
+typedef struct {
+    PyObject_HEAD
+    vl53l8cx_sensor *sensor;
+    PyObject *filename;
+} sensor_object;
+
+PyObject *vl53l8cx_native_open(PyTypeObject *type, PyObject *filename,
+                               const vl53l8cx_endpoint *endpoint)
+{
+    sensor_object *self = (sensor_object *)type->tp_alloc(type, 0);
+    if (self == NULL) {
+        return NULL;
+    }
+
+    /* A bytes subclass returned by __fspath__ can reference its owner. */
+    if (PyBytes_CheckExact(filename)) {
+        self->filename = Py_NewRef(filename);
+    } else {
+        self->filename = PyBytes_FromStringAndSize(PyBytes_AS_STRING(filename),
+                                                   PyBytes_GET_SIZE(filename));
+        if (self->filename == NULL) {
+            Py_DECREF(self);
+            return NULL;
+        }
+    }
+
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_open(endpoint, &self->sensor);
+    Py_END_ALLOW_THREADS
+    if (PyErr_CheckSignals() < 0) {
+        Py_DECREF(self);
+        return NULL;
+    }
+    if (result.code != VL53L8CX_OK) {
+        (void)vl53l8cx_raise_result(self->filename, result);
+        Py_DECREF(self);
+        return NULL;
+    }
+    return (PyObject *)self;
+}
+
+static void sensor_dealloc(PyObject *object)
+{
+    sensor_object *self = (sensor_object *)object;
+    PyTypeObject *type = Py_TYPE(object);
+    if (self->sensor != NULL) {
+        if (Py_IsFinalizing()) {
+            vl53l8cx_sensor_destroy(self->sensor);
+        } else {
+            Py_BEGIN_ALLOW_THREADS
+                vl53l8cx_sensor_destroy(self->sensor);
+            Py_END_ALLOW_THREADS
+        }
+    }
+    Py_XDECREF(self->filename);
+    type->tp_free(object);
+    Py_DECREF(type);
+}
+
+static PyObject *sensor_start(PyObject *object, PyObject *args)
+{
+    sensor_object *self = (sensor_object *)object;
+    PyObject *resolution_arg;
+    PyObject *frequency_arg;
+    if (!PyArg_ParseTuple(args, "OO:start", &resolution_arg, &frequency_arg)) {
+        return NULL;
+    }
+
+    uint32_t resolution;
+    uint32_t frequency;
+    if (!vl53l8cx_parse_uint32(resolution_arg, &resolution) ||
+        !vl53l8cx_parse_uint32(frequency_arg, &frequency)) {
+        return NULL;
+    }
+
+    uint64_t generation;
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result =
+            vl53l8cx_sensor_start(self->sensor, resolution, frequency, &generation);
+    Py_END_ALLOW_THREADS
+    if (PyErr_CheckSignals() < 0) {
+        if (result.code == VL53L8CX_OK) {
+            Py_BEGIN_ALLOW_THREADS
+                vl53l8cx_sensor_stop_if_current(self->sensor, generation);
+            Py_END_ALLOW_THREADS
+        }
+        return NULL;
+    }
+    if (result.code != VL53L8CX_OK) {
+        return vl53l8cx_raise_result(self->filename, result);
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *frame_result(const vl53l8cx_frame *frame)
+{
+    Py_ssize_t resolution = frame->resolution;
+    PyObject *distances = PyTuple_New(resolution);
+    PyObject *statuses = PyTuple_New(resolution);
+    PyObject *counts = PyTuple_New(resolution);
+    if (distances == NULL || statuses == NULL || counts == NULL) {
+        goto error;
+    }
+
+    for (Py_ssize_t zone = 0; zone < resolution; zone++) {
+        PyObject *distance = PyLong_FromLong(frame->distance_mm[zone]);
+        PyObject *status = PyLong_FromLong(frame->target_status[zone]);
+        PyObject *count = PyLong_FromLong(frame->target_count[zone]);
+        if (distance == NULL || status == NULL || count == NULL) {
+            Py_XDECREF(distance);
+            Py_XDECREF(status);
+            Py_XDECREF(count);
+            goto error;
+        }
+        PyTuple_SET_ITEM(distances, zone, distance);
+        PyTuple_SET_ITEM(statuses, zone, status);
+        PyTuple_SET_ITEM(counts, zone, count);
+    }
+    return Py_BuildValue("(NNN)", distances, statuses, counts);
+
+error:
+    Py_XDECREF(distances);
+    Py_XDECREF(statuses);
+    Py_XDECREF(counts);
+    return NULL;
+}
+
+static bool check_python_signals(void *context)
+{
+    PyThreadState **thread = context;
+    PyEval_RestoreThread(*thread);
+    bool interrupted = PyErr_CheckSignals() < 0;
+    *thread = PyEval_SaveThread();
+    return interrupted;
+}
+
+static PyObject *sensor_read(PyObject *object, PyObject *timeout_arg)
+{
+    sensor_object *self = (sensor_object *)object;
+    double timeout = PyFloat_AsDouble(timeout_arg);
+    if (timeout == -1.0 && PyErr_Occurred()) {
+        return NULL;
+    }
+
+    vl53l8cx_frame frame;
+    PyThreadState *thread = PyEval_SaveThread();
+    vl53l8cx_result result = vl53l8cx_sensor_read(
+        self->sensor, timeout, check_python_signals, &thread, &frame);
+    PyEval_RestoreThread(thread);
+    if (PyErr_Occurred() || PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    if (result.code != VL53L8CX_OK) {
+        return vl53l8cx_raise_result(self->filename, result);
+    }
+    return frame_result(&frame);
+}
+
+static PyObject *sensor_try_read(PyObject *object, PyObject *unused)
+{
+    (void)unused;
+    sensor_object *self = (sensor_object *)object;
+    vl53l8cx_frame frame;
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_try_read(self->sensor, &frame);
+    Py_END_ALLOW_THREADS
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    if (result.code == VL53L8CX_NOT_READY) {
+        Py_RETURN_NONE;
+    }
+    if (result.code != VL53L8CX_OK) {
+        return vl53l8cx_raise_result(self->filename, result);
+    }
+    return frame_result(&frame);
+}
+
+static PyObject *sensor_stop(PyObject *object, PyObject *unused)
+{
+    (void)unused;
+    sensor_object *self = (sensor_object *)object;
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_stop(self->sensor);
+    Py_END_ALLOW_THREADS
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    if (result.code != VL53L8CX_OK) {
+        return vl53l8cx_raise_result(self->filename, result);
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *sensor_close(PyObject *object, PyObject *unused)
+{
+    (void)unused;
+    sensor_object *self = (sensor_object *)object;
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_close(self->sensor);
+    Py_END_ALLOW_THREADS
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    if (result.code != VL53L8CX_OK) {
+        return vl53l8cx_raise_result(self->filename, result);
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *sensor_get_closed(PyObject *object, void *closure)
+{
+    (void)closure;
+    sensor_object *self = (sensor_object *)object;
+    bool closed;
+    Py_BEGIN_ALLOW_THREADS
+        closed = vl53l8cx_sensor_closed(self->sensor);
+    Py_END_ALLOW_THREADS
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    return PyBool_FromLong(closed);
+}
+
+static PyMethodDef sensor_methods[] = {
+    {"start", sensor_start, METH_VARARGS, "Configure and start ranging."},
+    {"read", sensor_read, METH_O,
+     "Wait up to the given number of seconds for a frame."},
+    {"try_read", sensor_try_read, METH_NOARGS, "Read one ready frame, or return None."},
+    {"stop", sensor_stop, METH_NOARGS, "Stop ranging."},
+    {"close", sensor_close, METH_NOARGS, "Stop ranging and close the device."},
+    {NULL, NULL, 0, NULL},
+};
+
+static PyGetSetDef sensor_getset[] = {
+    {"closed", sensor_get_closed, NULL, "Whether the device is closed.", NULL},
+    {NULL, NULL, NULL, NULL, NULL},
+};
+
+static PyType_Slot sensor_slots[] = {
+    {Py_tp_dealloc, sensor_dealloc},
+    {Py_tp_methods, sensor_methods},
+    {Py_tp_getset, sensor_getset},
+    {Py_tp_doc, "Native VL53L8CX session on a Linux I2C or SPI device."},
+    {0, NULL},
+};
+
+static PyType_Spec sensor_spec = {
+    .name = "vl53l8cx._native.Sensor",
+    .basicsize = sizeof(sensor_object),
+    .flags = Py_TPFLAGS_DEFAULT | Py_TPFLAGS_DISALLOW_INSTANTIATION,
+    .slots = sensor_slots,
+};
+
+PyObject *vl53l8cx_sensor_type_new(PyObject *module)
+{
+    return PyType_FromModuleAndSpec(module, &sensor_spec, NULL);
+}

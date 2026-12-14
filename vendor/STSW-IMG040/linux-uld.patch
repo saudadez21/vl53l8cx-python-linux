@@ -1,0 +1,264 @@
+--- a/src/vl53l8cx_api.c
++++ b/src/vl53l8cx_api.c
+@@ -365,7 +365,7 @@
+ 	if (crc_checksum != (uint32_t)0xc0b6c9e)
+ 	{
+ 		status |= VL53L8CX_STATUS_FW_CHECKSUM_FAIL;
+-		goto exit
++		goto exit;
+ 	}
+ 
+ 	/* Get offset NVM data and store them into the offset buffer */
+@@ -653,6 +653,11 @@
+ 		status |= VL53L8CX_STATUS_LASER_SAFETY;
+ 	}
+ 
++	if(status == VL53L8CX_STATUS_OK)
++	{
++		p_dev->platform.ranging_resolution = resolution;
++	}
++
+ 	return status;
+ }
+ 
+@@ -683,7 +688,7 @@
+ 
+ 	        	if(timeout > (uint16_t)500)
+ 				{
+-					status |= tmp;
++					status |= (uint8_t)VL53L8CX_STATUS_TIMEOUT_ERROR;
+ 					break;
+ 				}
+         	}
+@@ -693,8 +698,9 @@
+ 	status |= VL53L8CX_RdByte(&(p_dev->platform), 0x6, &tmp);
+ 	if((tmp & (uint8_t)0x80) != (uint8_t)0){
+ 		status |= VL53L8CX_RdByte(&(p_dev->platform), 0x7, &tmp);
+-		if((tmp != (uint8_t)0x84) && (tmp != (uint8_t)0x85)){
+-		   status |= tmp;
++		if((status == VL53L8CX_STATUS_OK)
++				&& (tmp != (uint8_t)0x84) && (tmp != (uint8_t)0x85)){
++			status = VL53L8CX_MCU_ERROR;
+ 		}
+ 	}
+ 
+@@ -745,86 +751,167 @@
+ 		VL53L8CX_Configuration		*p_dev,
+ 		VL53L8CX_ResultsData		*p_results)
+ {
+-	uint8_t status = VL53L8CX_STATUS_OK;
++	enum { FRAME_HEADER_SIZE = 16, FRAME_TRAILER_SIZE = 8, BLOCK_HEADER_SIZE = 4 };
++	enum { TARGET_COUNT = 1, DISTANCE = 2, TARGET_STATUS = 4 };
++	const uint32_t frame_size = p_dev->data_read_size;
++	const uint8_t zones = p_dev->platform.ranging_resolution;
++	const unsigned int required = 0
++#ifndef VL53L8CX_DISABLE_NB_TARGET_DETECTED
++			| TARGET_COUNT
++#endif
++#ifndef VL53L8CX_DISABLE_DISTANCE_MM
++			| DISTANCE
++#endif
++#ifndef VL53L8CX_DISABLE_TARGET_STATUS
++			| TARGET_STATUS
++#endif
++			;
++	unsigned int seen = 0;
+ 	uint16_t header_id, footer_id;
+-	union Block_header *bh_ptr;
++	union Block_header bh;
+ 	uint32_t i, j, msize;
+-	status |= VL53L8CX_RdMulti(&(p_dev->platform), 0x0,
+-			p_dev->temp_buffer, p_dev->data_read_size);
+-	p_dev->streamcount = p_dev->temp_buffer[0];
+-	VL53L8CX_SwapBuffer(p_dev->temp_buffer, (uint16_t)p_dev->data_read_size);
+-
+-	/* Start conversion at position 16 to avoid headers */
+-	for (i = (uint32_t)16; i 
+-             < (uint32_t)p_dev->data_read_size; i+=(uint32_t)4)
+-	{
+-		bh_ptr = (union Block_header *)&(p_dev->temp_buffer[i]);
+-		if ((bh_ptr->type > (uint32_t)0x1) 
+-                    && (bh_ptr->type < (uint32_t)0xd))
++
++	if((frame_size < FRAME_HEADER_SIZE + FRAME_TRAILER_SIZE)
++			|| (frame_size > sizeof(p_dev->temp_buffer))
++			|| (frame_size > UINT16_MAX) || (frame_size % BLOCK_HEADER_SIZE != 0)
++			|| ((zones != VL53L8CX_RESOLUTION_4X4) && (zones != VL53L8CX_RESOLUTION_8X8)))
++	{
++		return VL53L8CX_STATUS_CORRUPTED_FRAME;
++	}
++
++	uint8_t status = VL53L8CX_RdMulti(&(p_dev->platform), 0x0,
++			p_dev->temp_buffer, frame_size);
++	if(status != VL53L8CX_STATUS_OK)
++	{
++		return status;
++	}
++
++	const uint8_t streamcount = p_dev->temp_buffer[0];
++	VL53L8CX_SwapBuffer(p_dev->temp_buffer, (uint16_t)frame_size);
++
++	/* Exclude the frame header and opaque trailer words from the result blocks. */
++	const uint32_t data_end = frame_size - FRAME_TRAILER_SIZE;
++	for (i = FRAME_HEADER_SIZE; i < data_end; i += BLOCK_HEADER_SIZE)
++	{
++		(void)memcpy(&bh.bytes, &p_dev->temp_buffer[i], sizeof(bh.bytes));
++		if ((bh.type > (uint32_t)0x1) 
++                    && (bh.type < (uint32_t)0xd))
+ 		{
+-			msize = bh_ptr->type * bh_ptr->size;
++			msize = bh.type * bh.size;
+ 		}
+ 		else
+ 		{
+-			msize = bh_ptr->size;
++			msize = bh.size;
++		}
++
++		/* Checked, word-aligned payloads keep subsequent headers aligned. */
++		if((msize > data_end - i - BLOCK_HEADER_SIZE) || (msize % BLOCK_HEADER_SIZE != 0))
++		{
++			return VL53L8CX_STATUS_CORRUPTED_FRAME;
+ 		}
+ 
+-		switch(bh_ptr->idx){
++		switch(bh.idx){
+ 			case VL53L8CX_METADATA_IDX:
++				if(msize < 9)
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
+ 				p_results->silicon_temp_degc =
+ 						(int8_t)p_dev->temp_buffer[i + (uint32_t)12];
+ 				break;
+ 
+ #ifndef VL53L8CX_DISABLE_AMBIENT_PER_SPAD
+ 			case VL53L8CX_AMBIENT_RATE_IDX:
++				if(msize > sizeof(p_results->ambient_per_spad))
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
+ 				(void)memcpy(p_results->ambient_per_spad,
+ 				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
+ 				break;
+ #endif
+ #ifndef VL53L8CX_DISABLE_NB_SPADS_ENABLED
+ 			case VL53L8CX_SPAD_COUNT_IDX:
++				if(msize > sizeof(p_results->nb_spads_enabled))
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
+ 				(void)memcpy(p_results->nb_spads_enabled,
+ 				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
+ 				break;
+ #endif
+ #ifndef VL53L8CX_DISABLE_NB_TARGET_DETECTED
+ 			case VL53L8CX_NB_TARGET_DETECTED_IDX:
++				if((seen & TARGET_COUNT) || (bh.type != (VL53L8CX_NB_TARGET_DETECTED_BH & 0xfU))
++						|| (msize != zones * sizeof(p_results->nb_target_detected[0])))
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
++				seen |= TARGET_COUNT;
+ 				(void)memcpy(p_results->nb_target_detected,
+ 				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
+ 				break;
+ #endif
+ #ifndef VL53L8CX_DISABLE_SIGNAL_PER_SPAD
+ 			case VL53L8CX_SIGNAL_RATE_IDX:
++				if(msize > sizeof(p_results->signal_per_spad))
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
+ 				(void)memcpy(p_results->signal_per_spad,
+ 				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
+ 				break;
+ #endif
+ #ifndef VL53L8CX_DISABLE_RANGE_SIGMA_MM
+ 			case VL53L8CX_RANGE_SIGMA_MM_IDX:
++				if(msize > sizeof(p_results->range_sigma_mm))
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
+ 				(void)memcpy(p_results->range_sigma_mm,
+ 				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
+ 				break;
+ #endif
+ #ifndef VL53L8CX_DISABLE_DISTANCE_MM
+ 			case VL53L8CX_DISTANCE_IDX:
++				if((seen & DISTANCE) || (bh.type != (VL53L8CX_DISTANCE_BH & 0xfU))
++						|| (msize != zones * VL53L8CX_NB_TARGET_PER_ZONE * sizeof(p_results->distance_mm[0])))
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
++				seen |= DISTANCE;
+ 				(void)memcpy(p_results->distance_mm,
+ 				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
+ 				break;
+ #endif
+ #ifndef VL53L8CX_DISABLE_REFLECTANCE_PERCENT
+ 			case VL53L8CX_REFLECTANCE_EST_PC_IDX:
++				if(msize > sizeof(p_results->reflectance))
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
+ 				(void)memcpy(p_results->reflectance,
+ 				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
+ 				break;
+ #endif
+ #ifndef VL53L8CX_DISABLE_TARGET_STATUS
+ 			case VL53L8CX_TARGET_STATUS_IDX:
++				if((seen & TARGET_STATUS) || (bh.type != (VL53L8CX_TARGET_STATUS_BH & 0xfU))
++						|| (msize != zones * VL53L8CX_NB_TARGET_PER_ZONE * sizeof(p_results->target_status[0])))
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
++				seen |= TARGET_STATUS;
+ 				(void)memcpy(p_results->target_status,
+ 				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
+ 				break;
+ #endif
+ #ifndef VL53L8CX_DISABLE_MOTION_INDICATOR
+ 			case VL53L8CX_MOTION_DETEC_IDX:
++				if(msize > sizeof(p_results->motion_indicator))
++				{
++					return VL53L8CX_STATUS_CORRUPTED_FRAME;
++				}
+ 				(void)memcpy(&p_results->motion_indicator,
+ 				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
+ 				break;
+@@ -834,6 +921,10 @@
+ 		}
+ 		i += msize;
+ 	}
++	if(seen != required)
++	{
++		return VL53L8CX_STATUS_CORRUPTED_FRAME;
++	}
+ 
+ #ifndef VL53L8CX_USE_RAW_FORMAT
+ 
+@@ -894,17 +985,19 @@
+ 	header_id = ((uint16_t)(p_dev->temp_buffer[0x8])<<8) & 0xFF00U;
+ 	header_id |= ((uint16_t)(p_dev->temp_buffer[0x9])) & 0x00FFU;
+ 
+-	footer_id = ((uint16_t)(p_dev->temp_buffer[p_dev->data_read_size
++	footer_id = ((uint16_t)(p_dev->temp_buffer[frame_size
+ 		- (uint32_t)4]) << 8) & 0xFF00U;
+-	footer_id |= ((uint16_t)(p_dev->temp_buffer[p_dev->data_read_size
++	footer_id |= ((uint16_t)(p_dev->temp_buffer[frame_size
+ 		- (uint32_t)3])) & 0xFFU;
+ 
+ 	if(header_id != footer_id)
+ 	{
+-		status |= VL53L8CX_STATUS_CORRUPTED_FRAME;
++		return VL53L8CX_STATUS_CORRUPTED_FRAME;
+ 	}
+ 
+-	return status;
++	/* Publish the full frame's count only after successful validation. */
++	p_dev->streamcount = streamcount;
++	return VL53L8CX_STATUS_OK;
+ }
+ 
+ uint8_t vl53l8cx_get_resolution(

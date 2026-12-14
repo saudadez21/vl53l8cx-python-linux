@@ -1,0 +1,10 @@
+temp/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+src/vl53l8cx/*.so
