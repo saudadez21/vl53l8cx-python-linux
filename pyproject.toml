@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vl53l8cx-python-linux"
+version = "0.1.0"
+description = "Linux userspace driver project for the ST VL53L8CX ToF sensor"
+readme = "README.md"
+requires-python = ">=3.13"
+license = "MIT AND BSD-3-Clause-Clear"
+license-files = [
+    "LICENSE",
+    "vendor/STSW-IMG040/LICENSE.txt",
+    "vendor/STSW-IMG040/LICENSE-SLA0103.txt",
+]
+classifiers = [
+    "Development Status :: 2 - Pre-Alpha",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: Implementation :: CPython",
+]
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["build>=1.2", "pre-commit>=4", "pytest>=8.3", "ruff==0.17.6"]
+
+[project.urls]
+Repository = "https://github.com/saudadez21/vl53l8cx-python-linux"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = false
+
+[[tool.setuptools.ext-modules]]
+name = "vl53l8cx._native"
+sources = [
+    "native/core.c",
+    "native/module.c",
+    "native/platform.c",
+    "native/i2c.c",
+    "native/spi.c",
+    "native/sensor.c",
+    "vendor/STSW-IMG040/src/vl53l8cx_api.c",
+]
+include-dirs = ["native", "vendor/STSW-IMG040/inc"]
+depends = [
+    "native/core.h",
+    "native/platform.h",
+    "native/sensor.h",
+    "vendor/STSW-IMG040/inc/vl53l8cx_api.h",
+    "vendor/STSW-IMG040/inc/vl53l8cx_buffers.h",
+]
+extra-compile-args = ["-Wall", "-Wextra", "-pthread"]
+extra-link-args = ["-pthread"]
+
+[tool.ruff]
+line-length = 88
+indent-width = 4
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "C4", "I", "UP", "SIM"]
+
+[tool.ruff.format]
+quote-style = "double"
+
+[tool.pytest.ini_options]
+addopts = "--strict-markers --import-mode=importlib -m 'not hardware'"
+testpaths = ["tests"]
+markers = ["hardware: requires a connected VL53L8CX and access to its Linux device"]

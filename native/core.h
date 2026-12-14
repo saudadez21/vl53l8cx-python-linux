@@ -1,0 +1,73 @@
+#ifndef VL53L8CX_CORE_H
+#define VL53L8CX_CORE_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+typedef struct vl53l8cx_sensor vl53l8cx_sensor;
+
+typedef enum {
+    VL53L8CX_BUS_I2C = 1,
+    VL53L8CX_BUS_SPI,
+} vl53l8cx_bus;
+
+typedef struct {
+    const char *device;
+    vl53l8cx_bus bus;
+    union {
+        uint32_t address7;
+        uint32_t speed_hz;
+    } link;
+} vl53l8cx_endpoint;
+
+typedef enum {
+    VL53L8CX_OK,
+    VL53L8CX_NOT_READY,
+    VL53L8CX_INVALID_ARGUMENT,
+    VL53L8CX_INVALID_STATE,
+    VL53L8CX_DEVICE_ERROR,
+    VL53L8CX_READ_TIMEOUT,
+    VL53L8CX_INTERRUPTED,
+} vl53l8cx_result_code;
+
+typedef struct {
+    vl53l8cx_result_code code;
+    /* Static operation or validation text. Zero values indicate no error. */
+    const char *operation;
+    int error;
+    uint8_t uld_status;
+} vl53l8cx_result;
+
+enum { VL53L8CX_MAX_ZONES = 64 };
+
+typedef struct {
+    uint8_t resolution;
+    int16_t distance_mm[VL53L8CX_MAX_ZONES];
+    uint8_t target_status[VL53L8CX_MAX_ZONES];
+    uint8_t target_count[VL53L8CX_MAX_ZONES];
+} vl53l8cx_frame;
+
+/* A blocking reader invokes this callback with no sensor lock held. */
+typedef bool (*vl53l8cx_cancel_read)(void *context);
+
+vl53l8cx_result vl53l8cx_sensor_probe(const vl53l8cx_endpoint *endpoint,
+                                      bool *detected);
+vl53l8cx_result vl53l8cx_sensor_open(const vl53l8cx_endpoint *endpoint,
+                                     vl53l8cx_sensor **sensor);
+vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor, unsigned int resolution,
+                                      unsigned int frequency_hz, uint64_t *generation);
+vl53l8cx_result vl53l8cx_sensor_try_read(vl53l8cx_sensor *sensor,
+                                         vl53l8cx_frame *frame);
+/* Timeout is in seconds. Zero makes one attempt, and in-flight I/O can run longer. */
+vl53l8cx_result vl53l8cx_sensor_read(vl53l8cx_sensor *sensor, double timeout,
+                                     vl53l8cx_cancel_read cancel, void *context,
+                                     vl53l8cx_frame *frame);
+vl53l8cx_result vl53l8cx_sensor_stop(vl53l8cx_sensor *sensor);
+void vl53l8cx_sensor_stop_if_current(vl53l8cx_sensor *sensor, uint64_t generation);
+vl53l8cx_result vl53l8cx_sensor_close(vl53l8cx_sensor *sensor);
+bool vl53l8cx_sensor_closed(vl53l8cx_sensor *sensor);
+
+/* The caller must ensure the handle is no longer in use before destroying it. */
+void vl53l8cx_sensor_destroy(vl53l8cx_sensor *sensor);
+
+#endif
