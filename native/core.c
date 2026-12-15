@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #include "vl53l8cx_api.h"
 
@@ -25,9 +26,14 @@ typedef enum {
 
 struct vl53l8cx_sensor {
     pthread_mutex_t mutex;
+    pthread_rwlock_t interrupt_lock;
     VL53L8CX_Configuration config;
     uint64_t generation;
     sensor_state state;
+    vl53l8cx_bus bus;
+    int interrupt_fd;
+    int lp_fd;
+    bool lp_enabled;
 };
 
 static vl53l8cx_result error_result(const char *operation, int error)
@@ -59,6 +65,11 @@ static vl53l8cx_result invalid_state(const char *message)
     return (vl53l8cx_result){.code = VL53L8CX_INVALID_STATE, .operation = message};
 }
 
+static bool valid_i2c_address(uint32_t address)
+{
+    return address >= 0x08 && address <= 0x77;
+}
+
 /* Open the transport and check identity for both probe and ranging. */
 static vl53l8cx_result connect_device(VL53L8CX_Configuration *config,
                                       const vl53l8cx_endpoint *endpoint, bool *detected)
@@ -71,7 +82,7 @@ static vl53l8cx_result connect_device(VL53L8CX_Configuration *config,
     }
     switch (endpoint->bus) {
         case VL53L8CX_BUS_I2C:
-            if (endpoint->link.address7 < 0x08 || endpoint->link.address7 > 0x77) {
+            if (!valid_i2c_address(endpoint->link.address7)) {
                 return invalid_argument("I2C address must be between 0x08 and 0x77");
             }
             operation = "open I2C adapter";
@@ -112,10 +123,42 @@ vl53l8cx_result vl53l8cx_sensor_probe(const vl53l8cx_endpoint *endpoint, bool *d
                : result;
 }
 
+static vl53l8cx_result request_pins(vl53l8cx_sensor *sensor, const vl53l8cx_pins *pins)
+{
+    if (pins == NULL) {
+        return (vl53l8cx_result){0};
+    }
+    if (pins->interrupt.chip != NULL) {
+        int error = vl53l8cx_gpio_request(&pins->interrupt, false, false,
+                                          &sensor->interrupt_fd);
+        if (error != 0) {
+            return error_result("request INT GPIO", error);
+        }
+    }
+    if (pins->sync.chip != NULL) {
+        int error = vl53l8cx_gpio_request(&pins->sync, true, false,
+                                          &sensor->config.platform.sync_fd);
+        if (error != 0) {
+            return error_result("request SYNC GPIO", error);
+        }
+    }
+    if (pins->lp.chip != NULL) {
+        int error = vl53l8cx_gpio_request(&pins->lp, true, true, &sensor->lp_fd);
+        if (error != 0) {
+            return error_result("request LP GPIO", error);
+        }
+    }
+    return (vl53l8cx_result){0};
+}
+
 vl53l8cx_result vl53l8cx_sensor_open(const vl53l8cx_endpoint *endpoint,
+                                     const vl53l8cx_pins *pins,
                                      vl53l8cx_sensor **out_sensor)
 {
     *out_sensor = NULL;
+    if (pins != NULL && pins->lp.chip != NULL && endpoint->bus != VL53L8CX_BUS_I2C) {
+        return invalid_argument("LP GPIO requires I2C");
+    }
     vl53l8cx_sensor *sensor = calloc(1, sizeof(*sensor));
     if (sensor == NULL) {
         return error_result("allocate sensor", ENOMEM);
@@ -125,9 +168,24 @@ vl53l8cx_result vl53l8cx_sensor_open(const vl53l8cx_endpoint *endpoint,
         free(sensor);
         return error_result("initialize sensor mutex", error);
     }
+    error = pthread_rwlock_init(&sensor->interrupt_lock, NULL);
+    if (error != 0) {
+        pthread_mutex_destroy(&sensor->mutex);
+        free(sensor);
+        return error_result("initialize INT GPIO lock", error);
+    }
 
-    bool detected;
-    vl53l8cx_result result = connect_device(&sensor->config, endpoint, &detected);
+    sensor->bus = endpoint->bus;
+    sensor->interrupt_fd = -1;
+    sensor->config.platform.sync_fd = -1;
+    sensor->lp_fd = -1;
+    sensor->lp_enabled = true;
+
+    bool detected = false;
+    vl53l8cx_result result = request_pins(sensor, pins);
+    if (result.code == VL53L8CX_OK) {
+        result = connect_device(&sensor->config, endpoint, &detected);
+    }
     if (result.code == VL53L8CX_OK) {
         if (detected) {
             uint8_t status = vl53l8cx_init(&sensor->config);
@@ -162,24 +220,48 @@ static vl53l8cx_result stop_locked(vl53l8cx_sensor *sensor)
     return result;
 }
 
+static vl53l8cx_result close_pin(int *fd, const char *operation, vl53l8cx_result result)
+{
+    if (*fd >= 0) {
+        int error = close(*fd) == 0 ? 0 : errno;
+        *fd = -1;
+        if (error != 0 && result.code == VL53L8CX_OK) {
+            return error_result(operation, error);
+        }
+    }
+    return result;
+}
+
 static vl53l8cx_result close_locked(vl53l8cx_sensor *sensor)
 {
     vl53l8cx_result result = stop_locked(sensor);
     int error = vl53l8cx_platform_close(&sensor->config.platform);
+    if (result.code == VL53L8CX_OK && error != 0) {
+        result = error_result("close device", error);
+    }
+    pthread_rwlock_wrlock(&sensor->interrupt_lock);
+    result = close_pin(&sensor->interrupt_fd, "close INT GPIO", result);
+    pthread_rwlock_unlock(&sensor->interrupt_lock);
+    result = close_pin(&sensor->config.platform.sync_fd, "close SYNC GPIO", result);
+    result = close_pin(&sensor->lp_fd, "close LP GPIO", result);
     sensor->state = SENSOR_CLOSED;
-    return result.code == VL53L8CX_OK && error != 0
-               ? error_result("close device", error)
-               : result;
+    return result;
 }
 
 static vl53l8cx_result start_locked(vl53l8cx_sensor *sensor, uint8_t resolution,
-                                    uint8_t frequency_hz)
+                                    uint8_t frequency_hz, bool external_sync)
 {
     if (sensor->state == SENSOR_CLOSED) {
         return invalid_state("sensor is closed");
     }
     if (sensor->state != SENSOR_IDLE) {
         return invalid_state("stop the current ranging session first");
+    }
+    if (!sensor->lp_enabled) {
+        return invalid_state("enable I2C through LP before starting ranging");
+    }
+    if (external_sync && sensor->config.platform.sync_fd < 0) {
+        return invalid_argument("external synchronization requires a SYNC GPIO");
     }
 
     sensor->config.platform.io_error = 0;
@@ -196,8 +278,22 @@ static vl53l8cx_result start_locked(vl53l8cx_sensor *sensor, uint8_t resolution,
         return result;
     }
 
+    if (sensor->config.platform.sync_fd >= 0) {
+        int error = vl53l8cx_gpio_set(sensor->config.platform.sync_fd, false);
+        if (error != 0) {
+            return error_result("drive SYNC GPIO low", error);
+        }
+        status = vl53l8cx_set_external_sync_pin_enable(&sensor->config, external_sync);
+        result =
+            uld_result(&sensor->config, "configure external synchronization", status);
+        if (result.code != VL53L8CX_OK) {
+            return result;
+        }
+    }
+
     /* A failed ULD start may have already started the hardware. */
     ++sensor->generation;
+    sensor->config.platform.external_sync = external_sync;
     sensor->state = SENSOR_NEEDS_STOP;
     status = vl53l8cx_start_ranging(&sensor->config);
     result = uld_result(&sensor->config, "start ranging", status);
@@ -214,7 +310,8 @@ static vl53l8cx_result start_locked(vl53l8cx_sensor *sensor, uint8_t resolution,
 }
 
 vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor, unsigned int resolution,
-                                      unsigned int frequency_hz, uint64_t *generation)
+                                      unsigned int frequency_hz, bool external_sync,
+                                      uint64_t *generation)
 {
     if (resolution != VL53L8CX_RESOLUTION_4X4 &&
         resolution != VL53L8CX_RESOLUTION_8X8) {
@@ -229,10 +326,91 @@ vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor, unsigned int reso
 
     pthread_mutex_lock(&sensor->mutex);
     vl53l8cx_result result =
-        start_locked(sensor, (uint8_t)resolution, (uint8_t)frequency_hz);
+        start_locked(sensor, (uint8_t)resolution, (uint8_t)frequency_hz, external_sync);
     if (generation != NULL) {
         *generation = sensor->generation;
     }
+    pthread_mutex_unlock(&sensor->mutex);
+    return result;
+}
+
+vl53l8cx_result vl53l8cx_sensor_trigger(vl53l8cx_sensor *sensor)
+{
+    pthread_mutex_lock(&sensor->mutex);
+    vl53l8cx_result result = {0};
+    if (sensor->state == SENSOR_RANGING && sensor->config.platform.external_sync) {
+        int error = vl53l8cx_gpio_pulse(sensor->config.platform.sync_fd);
+        if (error != 0) {
+            result = error_result("pulse SYNC GPIO", error);
+        }
+    } else {
+        result = invalid_state("externally triggered ranging is not active");
+    }
+    pthread_mutex_unlock(&sensor->mutex);
+    return result;
+}
+
+static vl53l8cx_result set_lp_locked(vl53l8cx_sensor *sensor, bool enabled)
+{
+    if (sensor->state != SENSOR_IDLE) {
+        return invalid_state("LP control requires an open, stopped sensor");
+    }
+    if (sensor->lp_fd < 0) {
+        return invalid_state("LP GPIO is not configured");
+    }
+    int error = vl53l8cx_gpio_set(sensor->lp_fd, enabled);
+    if (error != 0) {
+        return error_result("set LP GPIO", error);
+    }
+    sensor->lp_enabled = enabled;
+    return (vl53l8cx_result){0};
+}
+
+vl53l8cx_result vl53l8cx_sensor_set_lp(vl53l8cx_sensor *sensor, bool enabled)
+{
+    pthread_mutex_lock(&sensor->mutex);
+    vl53l8cx_result result = set_lp_locked(sensor, enabled);
+    pthread_mutex_unlock(&sensor->mutex);
+    return result;
+}
+
+static vl53l8cx_result set_i2c_address_locked(vl53l8cx_sensor *sensor, uint8_t address7)
+{
+    if (sensor->bus != VL53L8CX_BUS_I2C) {
+        return invalid_argument("changing a sensor address requires I2C");
+    }
+    if (sensor->state != SENSOR_IDLE || !sensor->lp_enabled) {
+        return invalid_state(
+            "changing an address requires an open, stopped I2C sensor");
+    }
+    uint16_t address = (uint16_t)address7 << 1;
+    if (address == sensor->config.platform.address) {
+        return (vl53l8cx_result){0};
+    }
+
+    /* Check kernel client ownership before writing the sensor address register. */
+    int error = vl53l8cx_i2c_select_address(sensor->config.platform.fd, address7);
+    if (error != 0) {
+        return error_result("select new I2C address", error);
+    }
+    sensor->config.platform.io_error = 0;
+    uint8_t status = vl53l8cx_set_i2c_address(&sensor->config, address);
+    vl53l8cx_result result = uld_result(&sensor->config, "change I2C address", status);
+    if (result.code != VL53L8CX_OK) {
+        /* The sensor could already be listening at either address. */
+        (void)close_locked(sensor);
+    }
+    return result;
+}
+
+vl53l8cx_result vl53l8cx_sensor_set_i2c_address(vl53l8cx_sensor *sensor,
+                                                unsigned int address7)
+{
+    if (!valid_i2c_address(address7)) {
+        return invalid_argument("I2C address must be between 0x08 and 0x77");
+    }
+    pthread_mutex_lock(&sensor->mutex);
+    vl53l8cx_result result = set_i2c_address_locked(sensor, (uint8_t)address7);
     pthread_mutex_unlock(&sensor->mutex);
     return result;
 }
@@ -310,6 +488,72 @@ static vl53l8cx_result read_with_deadline_locked(vl53l8cx_sensor *sensor,
     return read_locked(sensor, frame);
 }
 
+static int wait_for_interrupt(vl53l8cx_sensor *sensor, int timeout_ms)
+{
+    /* Drop the INT lock before taking the session mutex or checking signals. */
+    int error = pthread_rwlock_rdlock(&sensor->interrupt_lock);
+    if (error != 0) {
+        return error;
+    }
+    if (sensor->interrupt_fd >= 0) {
+        bool edge;
+        error = vl53l8cx_gpio_wait(sensor->interrupt_fd, timeout_ms, &edge);
+    }
+    pthread_rwlock_unlock(&sensor->interrupt_lock);
+    return error;
+}
+
+static vl53l8cx_result wait_for_frame(vl53l8cx_sensor *sensor, double deadline,
+                                      uint64_t generation, bool has_interrupt,
+                                      vl53l8cx_cancel_read cancel, void *context,
+                                      vl53l8cx_frame *frame)
+{
+    vl53l8cx_result result = {.code = VL53L8CX_NOT_READY};
+    while (result.code == VL53L8CX_NOT_READY) {
+        double now = monotonic_seconds();
+        if (now < 0) {
+            return error_result("read monotonic clock", errno);
+        }
+        double remaining = deadline - now;
+        if (remaining <= 0) {
+            return (vl53l8cx_result){.code = VL53L8CX_READ_TIMEOUT};
+        }
+
+        /* Both waits run without the session lock. */
+        if (has_interrupt) {
+            /* Recheck periodically in case an edge was missed. */
+            int milliseconds = remaining < 0.05 ? (int)(remaining * 1000) + 1 : 50;
+            int error = wait_for_interrupt(sensor, milliseconds);
+            if (error != 0 && error != EINTR) {
+                return error_result("wait for INT GPIO", error);
+            }
+        } else {
+            long interval_ns = remaining < 0.005 ? (long)(remaining * 1e9) : 5000000L;
+            struct timespec interval = {.tv_nsec = interval_ns};
+            if (nanosleep(&interval, NULL) != 0 && errno != EINTR) {
+                return error_result("wait for ranging data", errno);
+            }
+        }
+        if (cancel != NULL && cancel(context)) {
+            return (vl53l8cx_result){.code = VL53L8CX_INTERRUPTED};
+        }
+        now = monotonic_seconds();
+        if (now < 0) {
+            return error_result("read monotonic clock", errno);
+        }
+        if (now >= deadline) {
+            return (vl53l8cx_result){.code = VL53L8CX_READ_TIMEOUT};
+        }
+
+        pthread_mutex_lock(&sensor->mutex);
+        result = generation == sensor->generation
+                     ? read_with_deadline_locked(sensor, deadline, frame)
+                     : invalid_state("ranging session changed while waiting");
+        pthread_mutex_unlock(&sensor->mutex);
+    }
+    return result;
+}
+
 vl53l8cx_result vl53l8cx_sensor_read(vl53l8cx_sensor *sensor, double timeout,
                                      vl53l8cx_cancel_read cancel, void *context,
                                      vl53l8cx_frame *frame)
@@ -328,40 +572,12 @@ vl53l8cx_result vl53l8cx_sensor_read(vl53l8cx_sensor *sensor, double timeout,
     vl53l8cx_result result = timeout == 0
                                  ? read_locked(sensor, frame)
                                  : read_with_deadline_locked(sensor, deadline, frame);
+    bool has_interrupt = sensor->interrupt_fd >= 0;
     pthread_mutex_unlock(&sensor->mutex);
 
-    while (result.code == VL53L8CX_NOT_READY) {
-        now = monotonic_seconds();
-        if (now < 0) {
-            return error_result("read monotonic clock", errno);
-        }
-        double remaining = deadline - now;
-        if (remaining <= 0) {
-            return (vl53l8cx_result){.code = VL53L8CX_READ_TIMEOUT};
-        }
-
-        /* The polling interval is separate from the locked ULD transaction. */
-        long interval_ns = remaining < 0.005 ? (long)(remaining * 1e9) : 5000000L;
-        struct timespec interval = {.tv_nsec = interval_ns};
-        if (nanosleep(&interval, NULL) != 0 && errno != EINTR) {
-            return error_result("wait for ranging data", errno);
-        }
-        if (cancel != NULL && cancel(context)) {
-            return (vl53l8cx_result){.code = VL53L8CX_INTERRUPTED};
-        }
-        now = monotonic_seconds();
-        if (now < 0) {
-            return error_result("read monotonic clock", errno);
-        }
-        if (now >= deadline) {
-            return (vl53l8cx_result){.code = VL53L8CX_READ_TIMEOUT};
-        }
-
-        pthread_mutex_lock(&sensor->mutex);
-        result = generation == sensor->generation
-                     ? read_with_deadline_locked(sensor, deadline, frame)
-                     : invalid_state("ranging session changed while waiting");
-        pthread_mutex_unlock(&sensor->mutex);
+    if (result.code == VL53L8CX_NOT_READY) {
+        result = wait_for_frame(sensor, deadline, generation, has_interrupt, cancel,
+                                context, frame);
     }
     return result;
 }
@@ -404,6 +620,7 @@ bool vl53l8cx_sensor_closed(vl53l8cx_sensor *sensor)
 void vl53l8cx_sensor_destroy(vl53l8cx_sensor *sensor)
 {
     (void)close_locked(sensor);
+    pthread_rwlock_destroy(&sensor->interrupt_lock);
     pthread_mutex_destroy(&sensor->mutex);
     free(sensor);
 }

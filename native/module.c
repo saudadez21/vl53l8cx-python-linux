@@ -23,16 +23,9 @@ int vl53l8cx_parse_uint32(PyObject *arg, uint32_t *value)
     return 1;
 }
 
-static int parse_endpoint(PyObject *args, const char *format, PyObject **filename,
-                          vl53l8cx_endpoint *endpoint)
+static int parse_endpoint(PyObject *device_arg, PyObject *bus_arg, PyObject *option_arg,
+                          PyObject **filename, vl53l8cx_endpoint *endpoint)
 {
-    PyObject *device_arg;
-    PyObject *bus_arg;
-    PyObject *option_arg;
-    if (!PyArg_ParseTuple(args, format, &device_arg, &bus_arg, &option_arg)) {
-        return 0;
-    }
-
     uint32_t option;
     if (!vl53l8cx_parse_uint32(option_arg, &option)) {
         return 0;
@@ -54,6 +47,37 @@ static int parse_endpoint(PyObject *args, const char *format, PyObject **filenam
         return 0;
     }
     endpoint->device = PyBytes_AS_STRING(*filename);
+    return 1;
+}
+
+static int parse_pin(PyObject *arg, const char *name, PyObject **chip,
+                     vl53l8cx_gpio_line *line)
+{
+    if (arg == Py_None) {
+        return 1;
+    }
+    if (!PyTuple_Check(arg) || PyTuple_GET_SIZE(arg) != 2) {
+        PyErr_Format(PyExc_TypeError, "%s must be a (gpiochip, offset) tuple", name);
+        return 0;
+    }
+
+    int overflow;
+    long long offset =
+        PyLong_AsLongLongAndOverflow(PyTuple_GET_ITEM(arg, 1), &overflow);
+    if (offset == -1 && PyErr_Occurred()) {
+        return 0;
+    }
+    if (overflow || offset < 0 || offset > UINT32_MAX) {
+        PyErr_Format(PyExc_ValueError,
+                     "%s GPIO offset must be an unsigned 32-bit integer", name);
+        return 0;
+    }
+    if (!PyUnicode_FSConverter(PyTuple_GET_ITEM(arg, 0), chip)) {
+        return 0;
+    }
+
+    line->chip = PyBytes_AS_STRING(*chip);
+    line->offset = (uint32_t)offset;
     return 1;
 }
 
@@ -113,15 +137,40 @@ PyObject *vl53l8cx_raise_result(PyObject *filename, vl53l8cx_result result)
 
 static PyObject *native_open(PyObject *module, PyObject *args)
 {
-    vl53l8cx_endpoint endpoint;
-    PyObject *filename;
-    if (!parse_endpoint(args, "OUO:open", &filename, &endpoint)) {
+    PyObject *device_arg;
+    PyObject *bus_arg;
+    PyObject *option_arg;
+    PyObject *interrupt_arg = Py_None;
+    PyObject *sync_arg = Py_None;
+    PyObject *lp_arg = Py_None;
+    if (!PyArg_ParseTuple(args, "OUO|OOO:open", &device_arg, &bus_arg, &option_arg,
+                          &interrupt_arg, &sync_arg, &lp_arg)) {
         return NULL;
     }
 
-    module_state *state = PyModule_GetState(module);
-    PyObject *result =
-        vl53l8cx_native_open((PyTypeObject *)state->sensor_type, filename, &endpoint);
+    vl53l8cx_endpoint endpoint;
+    PyObject *filename;
+    if (!parse_endpoint(device_arg, bus_arg, option_arg, &filename, &endpoint)) {
+        return NULL;
+    }
+
+    vl53l8cx_pins pins = {0};
+    PyObject *interrupt_chip = NULL;
+    PyObject *sync_chip = NULL;
+    PyObject *lp_chip = NULL;
+    PyObject *result = NULL;
+    if (parse_pin(interrupt_arg, "INT", &interrupt_chip, &pins.interrupt) &&
+        parse_pin(sync_arg, "SYNC", &sync_chip, &pins.sync) &&
+        parse_pin(lp_arg, "LP", &lp_chip, &pins.lp)) {
+        module_state *state = PyModule_GetState(module);
+        const vl53l8cx_pins *options =
+            interrupt_chip || sync_chip || lp_chip ? &pins : NULL;
+        result = vl53l8cx_native_open((PyTypeObject *)state->sensor_type, filename,
+                                      &endpoint, options);
+    }
+    Py_XDECREF(interrupt_chip);
+    Py_XDECREF(sync_chip);
+    Py_XDECREF(lp_chip);
     Py_DECREF(filename);
     return result;
 }
@@ -129,9 +178,15 @@ static PyObject *native_open(PyObject *module, PyObject *args)
 static PyObject *native_probe(PyObject *module, PyObject *args)
 {
     (void)module;
+    PyObject *device_arg;
+    PyObject *bus_arg;
+    PyObject *option_arg;
+    if (!PyArg_ParseTuple(args, "OUO:probe", &device_arg, &bus_arg, &option_arg)) {
+        return NULL;
+    }
     vl53l8cx_endpoint endpoint;
     PyObject *filename;
-    if (!parse_endpoint(args, "OUO:probe", &filename, &endpoint)) {
+    if (!parse_endpoint(device_arg, bus_arg, option_arg, &filename, &endpoint)) {
         return NULL;
     }
 

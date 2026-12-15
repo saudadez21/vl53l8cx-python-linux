@@ -1,12 +1,11 @@
 # ST VL53L8CX Ultra Lite Driver
 
-These files come from STMicroelectronics' [STSW-IMG040 release 2.0.1](https://www.st.com/en/embedded-software/stsw-img040.html).
+STMicroelectronics distributes these files in [STSW-IMG040 release 2.0.1](https://www.st.com/en/embedded-software/stsw-img040.html).
 The package's `VL53L8CX_API_REVISION` macro reports `VL53L8CX_2.0.0`.
 The SHA-256 of `STSW-IMG040.zip` is
 `96f7352dab02a49bf5945a479559a1a691666802f3ae13e4d013e2c0de10f851`.
 
-The files come from the standalone component directory below.
-These hashes identify the original archive members.
+The source is the standalone component in the archive.
 
 ```text
 STSW-IMG040/VL53L8CX_ULD_driver_2.0.1/VL53L8CX_ULD_API/
@@ -25,8 +24,8 @@ the firmware checksum error path. The standalone source omits it.
 ## Local patch
 
 [linux-uld.patch](linux-uld.patch) records all source changes relative to
-the standalone component. It preserves the upstream CRLF line endings.
-From a fresh extraction of that component directory, apply it with Git.
+the standalone component and preserves the upstream CRLF line endings.
+Apply it from a fresh extraction of the component directory.
 
 ```sh
 git apply --whitespace=nowarn /path/to/linux-uld.patch
@@ -35,6 +34,8 @@ git apply --whitespace=nowarn /path/to/linux-uld.patch
 - The firmware checksum error path includes the missing semicolon.
 - Stop reports `VL53L8CX_STATUS_TIMEOUT_ERROR` after exhausting the polling
   limit and `VL53L8CX_MCU_ERROR` for an unexpected MCU acknowledgement.
+- In externally synchronized ranging, the platform pulses SYNC after the
+  MCU stop request to let the firmware finish stopping.
 - The frame decoder checks block boundaries and the frame ID before returning
   data. It uses the zone count saved in the Linux platform to check the type,
   length, and presence of distance, target status, and target count.
@@ -42,11 +43,11 @@ git apply --whitespace=nowarn /path/to/linux-uld.patch
 - Failed transfers leave the last observed stream count intact. A successful
   full frame read advances it to that frame's count after validation and decoding.
 
-| Patched file | SHA-256 |
-| --- | --- |
-| `src/vl53l8cx_api.c` | `2db4381182a02cb7a84d8665be5343ccab0c28d5539b652458642753eb7d46b9` |
+| Patched file         | SHA-256                                                            |
+| -------------------- | ------------------------------------------------------------------ |
+| `src/vl53l8cx_api.c` | `b3872b7b585f5f3e216f77ade71b7d15915e6d2c6b63c6ce0e70f4e03565ad9f` |
 
 All other component files retain their archive bytes.
 
-See [the ST license](LICENSE-SLA0103.txt) and the
-[upstream component notice](LICENSE.txt) for redistribution terms.
+Redistribution terms are in the [ST license](LICENSE-SLA0103.txt) and the
+[upstream component notice](LICENSE.txt).

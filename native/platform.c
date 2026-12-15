@@ -7,6 +7,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "gpio.h"
 #include "vl53l8cx_api.h"
 
 static uint8_t uld_status(VL53L8CX_Platform *platform, int error)
@@ -81,6 +82,13 @@ uint8_t VL53L8CX_WaitMs(VL53L8CX_Platform *platform, uint32_t milliseconds)
         requested = remaining;
     }
     return VL53L8CX_STATUS_OK;
+}
+
+uint8_t VL53L8CX_PulseSyncOnStop(VL53L8CX_Platform *platform)
+{
+    return platform->external_sync
+               ? uld_status(platform, vl53l8cx_gpio_pulse(platform->sync_fd))
+               : VL53L8CX_STATUS_OK;
 }
 
 void VL53L8CX_SwapBuffer(uint8_t *buffer, uint16_t size)

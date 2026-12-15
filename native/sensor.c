@@ -9,7 +9,8 @@ typedef struct {
 } sensor_object;
 
 PyObject *vl53l8cx_native_open(PyTypeObject *type, PyObject *filename,
-                               const vl53l8cx_endpoint *endpoint)
+                               const vl53l8cx_endpoint *endpoint,
+                               const vl53l8cx_pins *pins)
 {
     sensor_object *self = (sensor_object *)type->tp_alloc(type, 0);
     if (self == NULL) {
@@ -30,7 +31,7 @@ PyObject *vl53l8cx_native_open(PyTypeObject *type, PyObject *filename,
 
     vl53l8cx_result result;
     Py_BEGIN_ALLOW_THREADS
-        result = vl53l8cx_sensor_open(endpoint, &self->sensor);
+        result = vl53l8cx_sensor_open(endpoint, pins, &self->sensor);
     Py_END_ALLOW_THREADS
     if (PyErr_CheckSignals() < 0) {
         Py_DECREF(self);
@@ -67,7 +68,9 @@ static PyObject *sensor_start(PyObject *object, PyObject *args)
     sensor_object *self = (sensor_object *)object;
     PyObject *resolution_arg;
     PyObject *frequency_arg;
-    if (!PyArg_ParseTuple(args, "OO:start", &resolution_arg, &frequency_arg)) {
+    PyObject *external_sync_arg = Py_False;
+    if (!PyArg_ParseTuple(args, "OO|O!:start", &resolution_arg, &frequency_arg,
+                          &PyBool_Type, &external_sync_arg)) {
         return NULL;
     }
 
@@ -78,11 +81,12 @@ static PyObject *sensor_start(PyObject *object, PyObject *args)
         return NULL;
     }
 
+    bool external_sync = external_sync_arg == Py_True;
     uint64_t generation;
     vl53l8cx_result result;
     Py_BEGIN_ALLOW_THREADS
-        result =
-            vl53l8cx_sensor_start(self->sensor, resolution, frequency, &generation);
+        result = vl53l8cx_sensor_start(self->sensor, resolution, frequency,
+                                       external_sync, &generation);
     Py_END_ALLOW_THREADS
     if (PyErr_CheckSignals() < 0) {
         if (result.code == VL53L8CX_OK) {
@@ -183,6 +187,59 @@ static PyObject *sensor_try_read(PyObject *object, PyObject *unused)
     return frame_result(&frame);
 }
 
+static PyObject *command_result(sensor_object *self, vl53l8cx_result result)
+{
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    if (result.code != VL53L8CX_OK) {
+        return vl53l8cx_raise_result(self->filename, result);
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *sensor_trigger(PyObject *object, PyObject *unused)
+{
+    (void)unused;
+    sensor_object *self = (sensor_object *)object;
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_trigger(self->sensor);
+    Py_END_ALLOW_THREADS
+    return command_result(self, result);
+}
+
+static PyObject *sensor_set_lp(PyObject *object, PyObject *enabled_arg)
+{
+    sensor_object *self = (sensor_object *)object;
+    if (!PyBool_Check(enabled_arg)) {
+        PyErr_SetString(PyExc_TypeError, "enabled must be a bool");
+        return NULL;
+    }
+
+    bool enabled = enabled_arg == Py_True;
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_set_lp(self->sensor, enabled);
+    Py_END_ALLOW_THREADS
+    return command_result(self, result);
+}
+
+static PyObject *sensor_set_i2c_address(PyObject *object, PyObject *address_arg)
+{
+    sensor_object *self = (sensor_object *)object;
+    uint32_t address;
+    if (!vl53l8cx_parse_uint32(address_arg, &address)) {
+        return NULL;
+    }
+
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_set_i2c_address(self->sensor, address);
+    Py_END_ALLOW_THREADS
+    return command_result(self, result);
+}
+
 static PyObject *sensor_stop(PyObject *object, PyObject *unused)
 {
     (void)unused;
@@ -191,13 +248,7 @@ static PyObject *sensor_stop(PyObject *object, PyObject *unused)
     Py_BEGIN_ALLOW_THREADS
         result = vl53l8cx_sensor_stop(self->sensor);
     Py_END_ALLOW_THREADS
-    if (PyErr_CheckSignals() < 0) {
-        return NULL;
-    }
-    if (result.code != VL53L8CX_OK) {
-        return vl53l8cx_raise_result(self->filename, result);
-    }
-    Py_RETURN_NONE;
+    return command_result(self, result);
 }
 
 static PyObject *sensor_close(PyObject *object, PyObject *unused)
@@ -208,13 +259,7 @@ static PyObject *sensor_close(PyObject *object, PyObject *unused)
     Py_BEGIN_ALLOW_THREADS
         result = vl53l8cx_sensor_close(self->sensor);
     Py_END_ALLOW_THREADS
-    if (PyErr_CheckSignals() < 0) {
-        return NULL;
-    }
-    if (result.code != VL53L8CX_OK) {
-        return vl53l8cx_raise_result(self->filename, result);
-    }
-    Py_RETURN_NONE;
+    return command_result(self, result);
 }
 
 static PyObject *sensor_get_closed(PyObject *object, void *closure)
@@ -233,6 +278,10 @@ static PyObject *sensor_get_closed(PyObject *object, void *closure)
 
 static PyMethodDef sensor_methods[] = {
     {"start", sensor_start, METH_VARARGS, "Configure and start ranging."},
+    {"trigger", sensor_trigger, METH_NOARGS, "Pulse the configured SYNC line."},
+    {"set_lp", sensor_set_lp, METH_O, "Set the state of the configured LP line."},
+    {"set_i2c_address", sensor_set_i2c_address, METH_O,
+     "Change the sensor's 7-bit I2C address."},
     {"read", sensor_read, METH_O,
      "Wait up to the given number of seconds for a frame."},
     {"try_read", sensor_try_read, METH_NOARGS, "Read one ready frame, or return None."},

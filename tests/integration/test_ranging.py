@@ -58,6 +58,7 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
             "native/module.c",
             "native/sensor.c",
             "native/core.c",
+            "native/gpio.c",
             "native/platform.c",
             "native/i2c.c",
             "native/spi.c",
@@ -193,6 +194,21 @@ def test_read_waits_for_its_deadline(open_sensor: Callable[[str], VL53L8CX]) -> 
         with pytest.raises(TimeoutError):
             sensor.read(timeout=0.015)
         assert monotonic() - started >= 0.015
+
+
+def test_optional_gpio_controls_require_configured_lines(
+    open_sensor: Callable[[str], VL53L8CX],
+) -> None:
+    with open_sensor("not-ready") as sensor:
+        with pytest.raises(ValueError, match="requires a SYNC GPIO"):
+            sensor.start(external_sync=True)
+        with pytest.raises(RuntimeError, match="LP GPIO is not configured"):
+            sensor.set_lp(False)
+        with pytest.raises(ValueError, match="I2C address"):
+            sensor.set_i2c_address(0x78)
+        sensor.start()
+        with pytest.raises(RuntimeError, match="externally triggered"):
+            sensor.trigger()
 
 
 @pytest.mark.parametrize("timeout", [-1.0, float("inf"), float("nan")])

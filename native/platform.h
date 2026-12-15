@@ -1,6 +1,7 @@
 #ifndef VL53L8CX_LINUX_PLATFORM_H
 #define VL53L8CX_LINUX_PLATFORM_H
 
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -34,10 +35,13 @@ struct vl53l8cx_platform {
     uint16_t address;
     /* Zone count negotiated by the ULD when ranging starts. */
     uint8_t ranging_resolution;
+    int sync_fd;
+    bool external_sync;
 };
 
 int vl53l8cx_i2c_open(VL53L8CX_Platform *platform, const char *device,
                       uint8_t address7);
+int vl53l8cx_i2c_select_address(int fd, uint8_t address7);
 int vl53l8cx_spi_open(VL53L8CX_Platform *platform, const char *device,
                       uint32_t speed_hz);
 int vl53l8cx_platform_close(VL53L8CX_Platform *platform);
@@ -49,6 +53,7 @@ uint8_t VL53L8CX_RdMulti(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *dat
 uint8_t VL53L8CX_WrMulti(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
                          uint32_t size);
 uint8_t VL53L8CX_WaitMs(VL53L8CX_Platform *platform, uint32_t milliseconds);
+uint8_t VL53L8CX_PulseSyncOnStop(VL53L8CX_Platform *platform);
 void VL53L8CX_SwapBuffer(uint8_t *buffer, uint16_t size);
 
 #endif

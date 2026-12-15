@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "gpio.h"
+
 typedef struct vl53l8cx_sensor vl53l8cx_sensor;
 
 typedef enum {
@@ -19,6 +21,12 @@ typedef struct {
         uint32_t speed_hz;
     } link;
 } vl53l8cx_endpoint;
+
+typedef struct {
+    vl53l8cx_gpio_line interrupt;
+    vl53l8cx_gpio_line sync;
+    vl53l8cx_gpio_line lp;
+} vl53l8cx_pins;
 
 typedef enum {
     VL53L8CX_OK,
@@ -53,9 +61,15 @@ typedef bool (*vl53l8cx_cancel_read)(void *context);
 vl53l8cx_result vl53l8cx_sensor_probe(const vl53l8cx_endpoint *endpoint,
                                       bool *detected);
 vl53l8cx_result vl53l8cx_sensor_open(const vl53l8cx_endpoint *endpoint,
+                                     const vl53l8cx_pins *pins,
                                      vl53l8cx_sensor **sensor);
 vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor, unsigned int resolution,
-                                      unsigned int frequency_hz, uint64_t *generation);
+                                      unsigned int frequency_hz, bool external_sync,
+                                      uint64_t *generation);
+vl53l8cx_result vl53l8cx_sensor_trigger(vl53l8cx_sensor *sensor);
+vl53l8cx_result vl53l8cx_sensor_set_lp(vl53l8cx_sensor *sensor, bool enabled);
+vl53l8cx_result vl53l8cx_sensor_set_i2c_address(vl53l8cx_sensor *sensor,
+                                                unsigned int address7);
 vl53l8cx_result vl53l8cx_sensor_try_read(vl53l8cx_sensor *sensor,
                                          vl53l8cx_frame *frame);
 /* Timeout is in seconds. Zero makes one attempt, and in-flight I/O can run longer. */

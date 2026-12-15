@@ -25,6 +25,23 @@ class SPI:
 
 
 @dataclass(frozen=True, slots=True)
+class GPIOLine:
+    """A Linux GPIO chip device path and its zero-based line offset."""
+
+    chip: str | PathLike[str]
+    offset: int
+
+
+@dataclass(frozen=True, slots=True)
+class Pins:
+    """Optional host lines for INT input, SYNC output, and I2C LP control."""
+
+    interrupt: GPIOLine | None = None
+    sync: GPIOLine | None = None
+    lp: GPIOLine | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class RangingFrame:
     """One frame in ST zone order, with one result slot per zone."""
 
@@ -41,6 +58,16 @@ def _ranging_frame(
     return RangingFrame(
         isqrt(len(distance_mm)), distance_mm, target_status, target_count
     )
+
+
+def _pin_arg(
+    line: GPIOLine | None, name: str
+) -> tuple[str | PathLike[str], int] | None:
+    if line is None:
+        return None
+    if not isinstance(line, GPIOLine):
+        raise TypeError(f"{name} must be a GPIOLine")
+    return line.chip, line.offset
 
 
 class VL53L8CX:
@@ -61,21 +88,42 @@ class VL53L8CX:
         raise TypeError("bus must be an I2C or SPI configuration")
 
     @classmethod
-    def open(cls, device: str | PathLike[str], *, bus: I2C | SPI | None = None) -> Self:
+    def open(
+        cls,
+        device: str | PathLike[str],
+        *,
+        bus: I2C | SPI | None = None,
+        pins: Pins | None = None,
+    ) -> Self:
         """Open the device, verify its identity, and load the sensor firmware.
 
         Args:
             device: Linux I2C adapter or spidev device path.
             bus: I2C or SPI settings. None uses the class default, I2C().
+            pins: Optional Linux GPIO lines held until the session closes.
 
         Returns:
             An initialized session with ranging stopped.
 
         Raises:
             ValueError: The I2C address or SPI clock speed is out of range.
-            OSError: Opening, detecting, or initializing the sensor failed.
+            OSError: Opening the device, requesting a line, or initializing
+                the sensor failed.
         """
-        return cls(_session=_native.open(device, *cls._bus_args(bus)))
+        bus_args = cls._bus_args(bus)
+        if pins is None:
+            return cls(_session=_native.open(device, *bus_args))
+        if not isinstance(pins, Pins):
+            raise TypeError("pins must be a Pins configuration")
+        return cls(
+            _session=_native.open(
+                device,
+                *bus_args,
+                _pin_arg(pins.interrupt, "interrupt"),
+                _pin_arg(pins.sync, "sync"),
+                _pin_arg(pins.lp, "lp"),
+            )
+        )
 
     @classmethod
     def probe(
@@ -104,7 +152,9 @@ class VL53L8CX:
         """Whether the Linux device has been closed."""
         return self._session.closed
 
-    def start(self, *, grid_size: int = 4, frequency_hz: int = 5) -> None:
+    def start(
+        self, *, grid_size: int = 4, frequency_hz: int = 5, external_sync: bool = False
+    ) -> None:
         """Start ranging at the requested resolution and rate.
 
         Call stop() before changing settings or starting again.
@@ -113,6 +163,8 @@ class VL53L8CX:
             grid_size: Zones per side, either 4 for 4x4 or 8 for 8x8.
             frequency_hz: Ranging rate in Hz. Use 1 to 60 for a 4x4 grid
                 or 1 to 15 for an 8x8 grid.
+            external_sync: Wait for host-controlled SYNC pulses. Configure
+                Pins.sync at open and call trigger() for each measurement.
 
         Raises:
             ValueError: The grid size or frequency is unsupported.
@@ -123,7 +175,30 @@ class VL53L8CX:
         grid_size = index(grid_size)
         if grid_size not in (4, 8):
             raise ValueError("grid_size must be 4 or 8")
-        self._session.start(grid_size * grid_size, frequency_hz)
+        if external_sync is False:
+            self._session.start(grid_size * grid_size, frequency_hz)
+        else:
+            self._session.start(grid_size * grid_size, frequency_hz, external_sync)
+
+    def trigger(self) -> None:
+        """Pulse the configured SYNC line during a synchronized ranging session."""
+        self._session.trigger()
+
+    def set_lp(self, enabled: bool) -> None:
+        """Enable or disable I2C communication through the configured LP line.
+
+        Call this while ranging is stopped. True drives LP high and enables
+        I2C communication. False drives LP low and disables communication.
+        """
+        self._session.set_lp(enabled)
+
+    def set_i2c_address(self, address: int) -> None:
+        """Change the idle sensor's 7-bit I2C address to 0x08 through 0x77.
+
+        The session uses the new address after success. A programming failure
+        closes the session because the sensor's address may have changed.
+        """
+        self._session.set_i2c_address(address)
 
     def read(self, *, timeout: float = 1.0) -> RangingFrame:
         """Wait for the next ranging frame.
