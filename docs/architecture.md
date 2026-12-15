@@ -34,6 +34,11 @@ polls outside the mutex. The polling deadline uses a monotonic clock. A
 pending read detects changes to its ranging session. Start, stop, and close
 preserve the first transport error if cleanup also fails.
 
+Optional GPIO lines belong to the same session. INT supplies a falling edge
+to the wait between readiness checks. SYNC starts a measurement on a host
+pulse, and the platform can pulse it again after the MCU stop request.
+LP controls I2C communication while the session is idle.
+
 The ULD decoder validates blocks in the same pass that extracts payloads.
 The Linux platform retains the zone count read at startup for those checks.
 The build enables distance, target status, and target count as ranging

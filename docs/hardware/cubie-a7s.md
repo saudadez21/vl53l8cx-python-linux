@@ -2,7 +2,7 @@
 
 ## Power and wiring
 
-Use a regulated 3.3 V supply for `VIN` to match the A7S GPIO logic level.
+`VIN` uses a regulated 3.3 V supply to match the A7S GPIO logic level.
 The carrier draws about 100 mA during ranging and can peak at 150 mA.
 [Pololu #3419 specifications](https://www.pololu.com/product/3419)
 
@@ -15,22 +15,33 @@ The carrier draws about 100 mA during ranging and can peak at 150 mA.
 | `SCL/MCLK`  | A7S pin 5 (PJ22, TWI7 SCL)      | A7S pin 23 (PD11, SPI1 CLK)        | Required             |
 | `MISO`      | Leave open                      | A7S pin 21 (PD13, SPI1 MISO)       | Required for SPI     |
 | `CS`        | Leave open                      | A7S pin 24 (PD10, SPI1 CS0)        | Required for SPI     |
-| `INT`       | Leave open                      | Same                               | Optional             |
-| `SYNC`      | Leave open                      | Same                               | Optional             |
-| `LP`        | Leave open                      | Same                               | Optional             |
 
 [Radxa 30-pin header](https://docs.radxa.com/en/cubie/a7s/hardware-use/hardware-info#30-pin-gpio-header)
 
+### Auxiliary GPIO on the 30-pin header
+
+The offsets below apply to the tested `/dev/gpiochip0` (`2000000.pinctrl`).
+Verify the controller and offsets on the running system. Unused carrier
+pins can remain open or connected to host inputs.
+
+| Carrier pin | A7S pin | SoC line | GPIO offset | Use |
+| ----------- | ------: | -------- | ----------: | --- |
+| `INT`       |      11 | PB1      |          33 | Frame-ready input to the host. I2C or SPI. |
+| `SYNC`      |      12 | PB5      |          37 | Trigger output from the host. I2C or SPI. |
+| `LP`        |      16 | PJ24     |         312 | I2C enable output from the host. Keep it high or released for normal I2C. |
+
+See [optional GPIO usage](../ranging.md#connect-optional-gpio-lines).
+
 ## Enable the interface
 
-If the interface is disabled, open Radxa's configuration tool.
+Radxa's `rsetup` tool configures the interface overlays.
 
 ```sh
 sudo rsetup
 ```
 
-In **Overlays > Manage overlays**, select the option for the bus you wired,
-apply the change, and reboot. [Radxa Rsetup guide](https://docs.radxa.com/en/cubie/a7s/system-config/rsetup#overlays)
+Select the wired interface in **Overlays > Manage overlays**, apply the change,
+and reboot. [Radxa Rsetup guide](https://docs.radxa.com/en/cubie/a7s/system-config/rsetup#overlays)
 
 | Interface | Rsetup option         | Overlay                       | Example device   |
 | --------- | --------------------- | ----------------------------- | ---------------- |
@@ -38,12 +49,11 @@ apply the change, and reboot. [Radxa Rsetup guide](https://docs.radxa.com/en/cub
 | SPI       | Enable spidev on SPI1 | `sun60iw2p1-spi1-spidev.dtbo` | `/dev/spidev1.0` |
 
 The TWI7 overlay configures 400 kHz. The SPI overlay routes chip select 0.
-Keep SPI leads shorter than 8 cm.
+Pololu recommends SPI leads shorter than 8 cm.
 [Pololu SPI wiring guidance](https://www.pololu.com/product/3419)
 
-After reboot, [check the device path and permissions](../hardware.md#check-device-access).
-Then try [ranging](../ranging.md) with the device path for the interface you
-wired.
+After reboot, verify the selected device path and permissions before ranging.
+[Device access](../hardware.md#check-device-access) · [Ranging](../ranging.md)
 
 ## Hardware validation
 
@@ -81,3 +91,42 @@ The table reports frames delivered to Python and errors raised while reading.
 | SPI       | 8x8        |           15 Hz |          120 |           1,789 |              14.90 |           1 |
 
 > **TODO** Investigate intermittent SPI read errors.
+
+### Optional GPIO hardware tests
+
+Run from the repository root with the development dependencies installed.
+The INT edge test requires `gpiomon` from libgpiod v2.
+
+#### I2C
+
+The I2C tests use INT, SYNC, and LP. Add `VL53L8CX_TEST_I2C_ADDRESS=0x2a` to
+the command to include the address tests when `0x2a` is free on the bus.
+
+```sh
+VL53L8CX_I2C_DEVICE=/dev/i2c-7 \
+VL53L8CX_INT_CHIP=/dev/gpiochip0 VL53L8CX_INT_OFFSET=33 \
+VL53L8CX_SYNC_CHIP=/dev/gpiochip0 VL53L8CX_SYNC_OFFSET=37 \
+VL53L8CX_LP_CHIP=/dev/gpiochip0 VL53L8CX_LP_OFFSET=312 \
+python -m pytest -m hardware tests/hardware/test_hardware.py
+```
+
+At 400 kHz, the tests observed an INT falling edge, read 4x4 and 8x8 frames
+with INT configured, and received one frame per SYNC pulse at 5 Hz. Driving
+LP low disabled I2C communication and driving it high restored ranging. The
+sensor ranged at `0x2a` and remained detectable after restoring `0x29`.
+
+#### SPI
+
+The SPI tests use INT and SYNC.
+
+```sh
+VL53L8CX_SPI_DEVICE=/dev/spidev1.0 \
+VL53L8CX_INT_CHIP=/dev/gpiochip0 VL53L8CX_INT_OFFSET=33 \
+VL53L8CX_SYNC_CHIP=/dev/gpiochip0 VL53L8CX_SYNC_OFFSET=37 \
+python -m pytest -m hardware tests/hardware/test_hardware.py
+```
+
+At 2 MHz, the tests observed an INT falling edge, read 4x4 and 8x8 frames
+with INT configured, and received one frame per SYNC pulse at 5 Hz. In a
+separate 5 Hz run with both grid sizes, 20 opens and 120 frame reads completed
+without timeouts using polling and INT with SYNC.

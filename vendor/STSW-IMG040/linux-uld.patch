@@ -1,6 +1,8 @@
+diff --git a/src/vl53l8cx_api.c b/src/vl53l8cx_api.c
+index 4285b7e..c4e0f17 100644
 --- a/src/vl53l8cx_api.c
 +++ b/src/vl53l8cx_api.c
-@@ -365,7 +365,7 @@
+@@ -365,7 +365,7 @@ uint8_t vl53l8cx_init(
  	if (crc_checksum != (uint32_t)0xc0b6c9e)
  	{
  		status |= VL53L8CX_STATUS_FW_CHECKSUM_FAIL;
@@ -9,7 +11,7 @@
  	}
  
  	/* Get offset NVM data and store them into the offset buffer */
-@@ -653,6 +653,11 @@
+@@ -653,6 +653,11 @@ uint8_t vl53l8cx_start_ranging(
  		status |= VL53L8CX_STATUS_LASER_SAFETY;
  	}
  
@@ -21,7 +23,19 @@
  	return status;
  }
  
-@@ -683,7 +688,7 @@
+@@ -673,6 +678,11 @@ uint8_t vl53l8cx_stop_ranging(
+ 	        /* Provoke MCU stop */
+ 	        status |= VL53L8CX_WrByte(&(p_dev->platform), 0x15, 0x16);
+ 	        status |= VL53L8CX_WrByte(&(p_dev->platform), 0x14, 0x01);
++	        /* Wake externally synchronized ranging after requesting MCU stop. */
++	        if(status == VL53L8CX_STATUS_OK)
++	        {
++	            status |= VL53L8CX_PulseSyncOnStop(&(p_dev->platform));
++	        }
+ 
+ 	        /* Poll for G02 status 0 MCU stop */
+ 	        while(((tmp & (uint8_t)0x80) >> 7) == (uint8_t)0x00)
+@@ -683,7 +693,7 @@ uint8_t vl53l8cx_stop_ranging(
  
  	        	if(timeout > (uint16_t)500)
  				{
@@ -30,7 +44,7 @@
  					break;
  				}
          	}
-@@ -693,8 +698,9 @@
+@@ -693,8 +703,9 @@ uint8_t vl53l8cx_stop_ranging(
  	status |= VL53L8CX_RdByte(&(p_dev->platform), 0x6, &tmp);
  	if((tmp & (uint8_t)0x80) != (uint8_t)0){
  		status |= VL53L8CX_RdByte(&(p_dev->platform), 0x7, &tmp);
@@ -42,7 +56,7 @@
  		}
  	}
  
-@@ -745,86 +751,167 @@
+@@ -745,86 +756,167 @@ uint8_t vl53l8cx_get_ranging_data(
  		VL53L8CX_Configuration		*p_dev,
  		VL53L8CX_ResultsData		*p_results)
  {
@@ -75,10 +89,6 @@
 -	/* Start conversion at position 16 to avoid headers */
 -	for (i = (uint32_t)16; i 
 -             < (uint32_t)p_dev->data_read_size; i+=(uint32_t)4)
--	{
--		bh_ptr = (union Block_header *)&(p_dev->temp_buffer[i]);
--		if ((bh_ptr->type > (uint32_t)0x1) 
--                    && (bh_ptr->type < (uint32_t)0xd))
 +
 +	if((frame_size < FRAME_HEADER_SIZE + FRAME_TRAILER_SIZE)
 +			|| (frame_size > sizeof(p_dev->temp_buffer))
@@ -101,7 +111,10 @@
 +	/* Exclude the frame header and opaque trailer words from the result blocks. */
 +	const uint32_t data_end = frame_size - FRAME_TRAILER_SIZE;
 +	for (i = FRAME_HEADER_SIZE; i < data_end; i += BLOCK_HEADER_SIZE)
-+	{
+ 	{
+-		bh_ptr = (union Block_header *)&(p_dev->temp_buffer[i]);
+-		if ((bh_ptr->type > (uint32_t)0x1) 
+-                    && (bh_ptr->type < (uint32_t)0xd))
 +		(void)memcpy(&bh.bytes, &p_dev->temp_buffer[i], sizeof(bh.bytes));
 +		if ((bh.type > (uint32_t)0x1) 
 +                    && (bh.type < (uint32_t)0xd))
@@ -227,7 +240,7 @@
  				(void)memcpy(&p_results->motion_indicator,
  				&(p_dev->temp_buffer[i + (uint32_t)4]), msize);
  				break;
-@@ -834,6 +921,10 @@
+@@ -834,6 +926,10 @@ uint8_t vl53l8cx_get_ranging_data(
  		}
  		i += msize;
  	}
@@ -238,7 +251,7 @@
  
  #ifndef VL53L8CX_USE_RAW_FORMAT
  
-@@ -894,17 +985,19 @@
+@@ -894,17 +990,19 @@ uint8_t vl53l8cx_get_ranging_data(
  	header_id = ((uint16_t)(p_dev->temp_buffer[0x8])<<8) & 0xFF00U;
  	header_id |= ((uint16_t)(p_dev->temp_buffer[0x9])) & 0x00FFU;
  

@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from vl53l8cx import I2C, SPI, VL53L8CX
+from vl53l8cx import I2C, SPI, VL53L8CX, GPIOLine, Pins
 from vl53l8cx import sensor as sensor_module
 
 
@@ -49,6 +49,41 @@ def test_open_and_probe_use_class_default(monkeypatch: pytest.MonkeyPatch) -> No
     backend.reset_mock()
     SPIByDefault.probe("adapter", bus=I2C(0x2A))
     backend.probe.assert_called_once_with("adapter", "i2c", 0x2A)
+
+
+def test_optional_pins_and_controls_reach_native_session(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    backend = Mock()
+    backend.open.return_value.closed = False
+    monkeypatch.setattr(sensor_module, "_native", backend)
+    chip = Path("/dev/gpiochip0")
+    pins = Pins(interrupt=GPIOLine(chip, 33), sync=GPIOLine(chip, 37))
+
+    with VL53L8CX.open("/dev/spidev1.0", bus=SPI(), pins=pins) as sensor:
+        backend.open.assert_called_once_with(
+            "/dev/spidev1.0", "spi", 2_000_000, (chip, 33), (chip, 37), None
+        )
+        sensor.start(grid_size=8, external_sync=True)
+        backend.open.return_value.start.assert_called_once_with(64, 5, True)
+        sensor.trigger()
+        backend.open.return_value.trigger.assert_called_once_with()
+
+
+def test_lp_gpio_requires_i2c() -> None:
+    pins = Pins(lp=GPIOLine("/dev/missing-gpio", 0))
+    with pytest.raises(ValueError, match="LP GPIO requires I2C"):
+        VL53L8CX.open("/dev/missing-spi", bus=SPI(), pins=pins)
+
+
+def test_gpio_request_failure_releases_previous_descriptors(tmp_path: Path) -> None:
+    path = tmp_path / "regular-file"
+    path.touch()
+    before = set(os.listdir("/proc/self/fd"))
+    with pytest.raises(OSError, match="request INT GPIO") as error:
+        VL53L8CX.open("/dev/missing-i2c", pins=Pins(interrupt=GPIOLine(path, 0)))
+    assert error.value.errno == errno.ENOTTY
+    assert set(os.listdir("/proc/self/fd")) == before
 
 
 def test_bus_options_are_immutable() -> None:

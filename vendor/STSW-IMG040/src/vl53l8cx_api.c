@@ -678,6 +678,11 @@ uint8_t vl53l8cx_stop_ranging(
 	        /* Provoke MCU stop */
 	        status |= VL53L8CX_WrByte(&(p_dev->platform), 0x15, 0x16);
 	        status |= VL53L8CX_WrByte(&(p_dev->platform), 0x14, 0x01);
+	        /* Wake externally synchronized ranging after requesting MCU stop. */
+	        if(status == VL53L8CX_STATUS_OK)
+	        {
+	            status |= VL53L8CX_PulseSyncOnStop(&(p_dev->platform));
+	        }
 
 	        /* Poll for G02 status 0 MCU stop */
 	        while(((tmp & (uint8_t)0x80) >> 7) == (uint8_t)0x00)

@@ -21,6 +21,7 @@ def test_linux_register_transactions(tmp_path: Path) -> None:
             "-I",
             "vendor/STSW-IMG040/inc",
             "native/platform.c",
+            "native/gpio.c",
             "native/i2c.c",
             "native/spi.c",
             "vendor/STSW-IMG040/src/vl53l8cx_api.c",

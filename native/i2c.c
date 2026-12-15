@@ -87,6 +87,11 @@ static const vl53l8cx_transport_ops i2c_transport = {
     .write = i2c_write,
 };
 
+int vl53l8cx_i2c_select_address(int fd, uint8_t address7)
+{
+    return ioctl(fd, I2C_SLAVE, (unsigned long)address7) < 0 ? errno : 0;
+}
+
 int vl53l8cx_i2c_open(VL53L8CX_Platform *platform, const char *device, uint8_t address7)
 {
     if (platform->transport != NULL) {
@@ -106,8 +111,8 @@ int vl53l8cx_i2c_open(VL53L8CX_Platform *platform, const char *device, uint8_t a
         error = errno;
     } else if ((functions & I2C_FUNC_I2C) == 0) {
         error = EOPNOTSUPP;
-    } else if (ioctl(fd, I2C_SLAVE, (unsigned long)address7) < 0) {
-        error = errno;
+    } else {
+        error = vl53l8cx_i2c_select_address(fd, address7);
     }
     if (error != 0) {
         close(fd);
