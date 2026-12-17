@@ -1,135 +1,120 @@
 # Linux hardware setup
 
-The driver requires a Linux I2C adapter or SPI device exposed to userspace.
-Wiring depends on the board pinout and the carrier's electrical specifications.
+**Power off the board and sensor before wiring.** Check the carrier's
+supply voltage, current requirements, and logic levels. The board and
+carrier need a common ground.
 
-For the Cubie A7S and Pololu #3419, see the [board wiring guide](hardware/cubie-a7s.md).
-
-Turn off the board and sensor supplies before wiring. Verify the carrier's
-input voltage, current requirements, and host-side logic levels. Set the
-interface and unused pins according to the carrier documentation. Connect
-the board and carrier grounds. I2C requires bus pull-ups to a compatible
-logic voltage.
+The available [I2C](#i2c) and [SPI](#spi) ports depend on your board
+and which controllers are enabled. See the
+[Cubie A7S with a Pololu #3419](hardware/cubie-a7s.md) for one wiring example.
 
 ## I2C
 
-Enable the header's I2C controller through board configuration or Device Tree.
-The `i2c-dev` driver exposes `/dev/i2c-*`. If the driver is a module, load it
-with `sudo modprobe i2c-dev`.
+Select I2C on the carrier. Connect SDA to SDA and SCL to SCL. Both lines
+need pull-ups to a compatible logic voltage. Check whether the carrier or
+host already provides them. Power on the board and enable I2C on those
+pins in the board settings or Device Tree.
 
-Connect SDA and SCL and select I2C mode on the carrier. The default Linux
-7-bit address is `0x29`, corresponding to the ST write address byte `0x52`.
-Match the header's adapter using the board documentation and `i2cdetect -l`.
-[Linux I2C userspace interface](https://docs.kernel.org/i2c/dev-interface.html)
-and [ST VL53L8CX datasheet](https://www.st.com/resource/en/datasheet/vl53l8cx.pdf)
+`i2cdetect -l` lists buses without scanning for sensors. On Debian,
+install it with `sudo apt install i2c-tools`.
 
 ```sh
 i2cdetect -l
 ls -l /dev/i2c-*
 ```
 
-`i2cdetect -l` lists adapters without scanning addresses. The command is
-provided by the `i2c-tools` package on Debian-based systems.
+Match the controller for your header pins in the board documentation to
+an adapter in the list. For example, `i2c-7` means `/dev/i2c-7`. The number
+identifies the bus. The sensor's default 7-bit address on that bus is
+`0x29`, which the examples use automatically.
 
-### Detect a VL53L8CX
-
-With I2C wired and the adapter accessible, use
-`VL53L8CX.probe(device, bus=I2C(address=0x29))` or the command-line example.
-[Device access](#check-device-access) · [I2C probe example](../examples/probe_i2c.py)
-
-```sh
-python examples/probe_i2c.py /dev/i2c-7 --address 0x29
-```
+If no adapters appear, check that the controller is enabled and that
+[Linux i2c-dev](https://docs.kernel.org/i2c/dev-interface.html) is available.
+If built as a module, load it with `sudo modprobe i2c-dev`. To check adapter
+capabilities, run `i2cdetect -F 7` with your bus number. Look for `I2C`
+marked `yes`.
 
 ## SPI
 
-SPI requires an enabled controller and a `spidev` device for the connected
-chip select. Enable both through the board's configuration tool or Device Tree.
-Connect SCLK, MOSI, MISO, and CS and select SPI mode on the carrier.
-The VL53L8CX uses SPI mode 3, active-low CS, and a clock of up to 3 MHz.
-[Linux SPI userspace interface](https://docs.kernel.org/spi/spidev.html)
-and [ST VL53L8CX datasheet](https://www.st.com/resource/en/datasheet/vl53l8cx.pdf)
+Select SPI on the carrier and connect SCLK, MOSI, MISO, and CS. Power on
+the board, enable SPI on those pins, and enable
+[spidev](https://docs.kernel.org/spi/spidev.html) for the connected chip
+select.
 
 ```sh
 ls -l /dev/spidev*
 ```
 
-The device name reflects the enabled controller and chip select. In
-`/dev/spidevB.C`, `B` is the SPI bus and `C` is the chip-select number.
-
-### Detect over SPI
-
-With SPI wired and the device accessible, use
-`VL53L8CX.probe(device, bus=SPI(speed_hz=2_000_000))` or the command-line example.
-[Device access](#check-device-access) · [SPI probe example](../examples/probe_spi.py)
-
-```sh
-python examples/probe_spi.py /dev/spidev1.0
-```
-
-Use the board's SPI device path for both detection and ranging.
-[SPI ranging](ranging.md#open-over-spi)
-
-## Probe results
-
-Both buses return `True` when the IDs match and `False` when the returned
-IDs differ. Opening, configuring, or transferring on the device can raise
-`OSError`. Invalid connection settings raise `ValueError` or `TypeError`.
-
-Each probe temporarily changes the sensor's register page and closes its
-own descriptor. Run it before opening a ranging session or after closing
-it. Coordinate access with other threads and processes that use the same
-physical sensor.
+Match the bus and chip select to the wiring. For example, SPI bus 1,
+chip select 0 uses `/dev/spidev1.0`. The driver sets mode 3 and defaults to
+2 MHz. The [VL53L8CX](https://www.st.com/resource/en/datasheet/vl53l8cx.pdf)
+uses active-low CS and supports up to 3 MHz.
 
 ## Check device access
 
-Run these checks under the account that runs Python. Set `device` to the
-I2C or SPI device node.
+Set `device` to your I2C or SPI path. Run this check as the user who will
+run Python.
 
 ```sh
-device=/dev/i2c-1  # Replace with your device path.
+device=/dev/i2c-7  # For example, use /dev/spidev1.0 for SPI1 CS0
 ls -l "$device"
 id -nG
-if [ -c "$device" ] && [ -r "$device" ] && [ -w "$device" ]; then
-    printf '%s is readable and writable\n' "$device"
+if test -c "$device" && test -r "$device" && test -w "$device"; then
+    echo "Device accessible"
+else
+    echo "Check the device path and permissions"
 fi
 ```
 
-Group-based access requires membership in the device group shown by `ls -l`.
-Group changes take effect at the next login. If the `i2c` group has read and
-write access, use `sudo usermod -aG i2c "$(id -un)"`.
-For a device without an access group, use the distribution's udev guidance.
+If the device exists, compare its group in `ls -l` with your groups from
+`id -nG`. If the `i2c` group has read and write access and you need to join
+it, run `sudo usermod -aG i2c "$(id -un)"`. Log out and back in, then repeat
+the check. For devices without a suitable group, check your distribution's
+udev rules.
 
-Standard I2C transfers require `I2C` marked `yes` in the capability report.
-Replace `1` with the adapter number.
+## Detect the sensor
+
+The commands below use `device` from the access check. Run the probe
+from the repository root with the [driver installed](../README.md#installation)
+and no other program using the sensor.
+
+| Interface | Command                                  | Python equivalent                   |
+| --------- | ---------------------------------------- | ----------------------------------- |
+| I2C       | `python examples/probe_i2c.py "$device"` | `VL53L8CX.probe(device, bus=I2C())` |
+| SPI       | `python examples/probe_spi.py "$device"` | `VL53L8CX.probe(device, bus=SPI())` |
+
+If the command prints `VL53L8CX detected`, [read a frame](ranging.md).
+The probe checks the device and revision IDs without loading firmware.
+In Python, `probe()` returns `True` for a match and `False` for different
+IDs. Device access and transfer failures raise `OSError`. Invalid settings
+raise `ValueError` or `TypeError`.
+
+## Change the I2C address
+
+Call `sensor.set_i2c_address()` while ranging is stopped. Only the intended
+sensor should respond at the current address. If several sensors share an
+address on the same bus, you can use their [LP pins](gpio.md#control-i2c-with-lp)
+to enable I2C on one sensor at a time. Choose an unused 7-bit address from
+`0x08` to `0x77`.
+
+The [address example](../examples/change_i2c_address.py) switches from
+`0x29` to `0x2a`, verifies the sensor ID, then restores and checks `0x29`.
+Use `--address` if the sensor currently uses a different address.
 
 ```sh
-i2cdetect -F 1
+python examples/change_i2c_address.py /dev/i2c-7 --test-address 0x2a
 ```
+
+Closing the device leaves the current address in effect. Use that address
+when reopening the sensor. A power cycle restores `0x29`.
 
 ## Troubleshooting
 
-### The device node is missing
-
-Confirm the board's controller, pin multiplexing, and overlay settings.
-For I2C, also check that `i2c-dev` is available. For SPI, check that
-`spidev` is bound to the selected chip select.
-
-### The device node is present but access fails
-
-Check the owner, group permissions, and the account's group membership
-in the current login.
-
-### The sensor does not respond over I2C
-
-Verify power, common ground, interface selection, SDA/SCL routing,
-pull-ups, and the 7-bit address. Other sensors on the same bus need
-distinct addresses.
-
-### The sensor does not return the expected IDs over SPI
-
-Verify power, common ground, interface selection, MOSI/MISO routing,
-the selected CS line, and clock speed.
-
-Verify communication before starting a ranging session.
-[I2C probe](#detect-a-vl53l8cx) · [SPI probe](#detect-over-spi) · [Ranging](ranging.md)
+| Symptom | What to check |
+| --- | --- |
+| `No module named 'vl53l8cx'` | Return to the repository directory and run `. .venv/bin/activate`. If needed, repeat the [installation](../README.md#installation). |
+| `No such file or directory` when opening the device | List the [I2C](#i2c) or [SPI](#spi) devices again. Check the path, controller, pin settings, and driver. |
+| `Permission denied` | [Check device access](#check-device-access) in your current login. |
+| No I2C response | Check power, common ground, interface selection, SDA/SCL, and pull-ups. Use `0x29` for the default address (ST write address byte `0x52`). Each device on the bus needs a unique address. |
+| `Device and revision IDs do not match the VL53L8CX` | Check the sensor model and selected bus. For SPI, also check MOSI/MISO, chip select, and clock speed. |
+| Probe succeeds but the read times out | Try [the default settings](ranging.md#start-ranging) without external triggers. Check power and wiring during ranging. |

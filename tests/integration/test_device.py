@@ -6,7 +6,16 @@ from unittest.mock import Mock
 
 import pytest
 
-from vl53l8cx import I2C, SPI, VL53L8CX, GPIOLine, Pins
+from vl53l8cx import (
+    I2C,
+    SPI,
+    VL53L8CX,
+    GPIOLine,
+    Pins,
+    RangingConfig,
+    RangingMode,
+    TargetOrder,
+)
 from vl53l8cx import sensor as sensor_module
 
 
@@ -64,8 +73,16 @@ def test_optional_pins_and_controls_reach_native_session(
         backend.open.assert_called_once_with(
             "/dev/spidev1.0", "spi", 2_000_000, (chip, 33), (chip, 37), None
         )
-        sensor.start(grid_size=8, external_sync=True)
-        backend.open.return_value.start.assert_called_once_with(64, 5, True)
+        config = RangingConfig(
+            grid_size=8,
+            frequency_hz=10,
+            integration_time_ms=15,
+            external_sync=True,
+            target_order=TargetOrder.CLOSEST,
+            sharpener_percent=30,
+        )
+        sensor.start(config)
+        backend.open.return_value.start.assert_called_once_with(config)
         sensor.trigger()
         backend.open.return_value.trigger.assert_called_once_with()
 
@@ -93,6 +110,31 @@ def test_bus_options_are_immutable() -> None:
     spi_bus = SPI()
     with pytest.raises(FrozenInstanceError):
         spi_bus.speed_hz = 1_500_000
+
+
+def test_ranging_config_is_immutable() -> None:
+    config = RangingConfig()
+    with pytest.raises(FrozenInstanceError):
+        config.frequency_hz = 10
+
+
+def test_ranging_enums_match_uld_values() -> None:
+    assert RangingMode(1) is RangingMode.CONTINUOUS
+    assert RangingMode(3) is RangingMode.AUTONOMOUS
+    assert TargetOrder(1) is TargetOrder.CLOSEST
+    assert TargetOrder(2) is TargetOrder.STRONGEST
+
+
+@pytest.mark.parametrize("mode", [TargetOrder.CLOSEST, 1, True, "continuous"])
+def test_requires_ranging_mode(mode) -> None:
+    with pytest.raises(TypeError, match="mode must be a RangingMode"):
+        RangingConfig(mode=mode)
+
+
+@pytest.mark.parametrize("order", [RangingMode.CONTINUOUS, 1, True, "closest"])
+def test_requires_target_order(order) -> None:
+    with pytest.raises(TypeError, match="target_order must be a TargetOrder"):
+        RangingConfig(target_order=order)
 
 
 @pytest.fixture(params=[I2C(), SPI()], ids=["i2c", "spi"])

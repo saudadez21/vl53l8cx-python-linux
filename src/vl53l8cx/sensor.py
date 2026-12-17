@@ -1,8 +1,8 @@
 """Synchronous ranging interface for the VL53L8CX."""
 
 from dataclasses import dataclass
+from enum import IntEnum
 from math import isqrt
-from operator import index
 from os import PathLike
 from types import TracebackType
 from typing import ClassVar, Literal, Self
@@ -39,6 +39,58 @@ class Pins:
     interrupt: GPIOLine | None = None
     sync: GPIOLine | None = None
     lp: GPIOLine | None = None
+
+
+class RangingMode(IntEnum):
+    """Sensor acquisition mode."""
+
+    AUTONOMOUS = _native.VL53L8CX_RANGING_MODE_AUTONOMOUS
+    CONTINUOUS = _native.VL53L8CX_RANGING_MODE_CONTINUOUS
+
+
+class TargetOrder(IntEnum):
+    """Which target to prefer when a zone detects more than one."""
+
+    STRONGEST = _native.VL53L8CX_TARGET_ORDER_STRONGEST
+    CLOSEST = _native.VL53L8CX_TARGET_ORDER_CLOSEST
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class RangingConfig:
+    """Settings applied at the start of each ranging session.
+
+    Attributes:
+        grid_size: Zones per side, either 4 or 8.
+        frequency_hz: Requested rate, 1 to 60 Hz for 4x4 or 1 to 15 Hz for 8x8.
+        mode: Autonomous or continuous ranging.
+        integration_time_ms: Autonomous integration time from 2 to 1000 ms.
+            None uses the firmware default of 10 ms in autonomous mode.
+        external_sync: Wait for host SYNC pulses in autonomous mode. Requires
+            a SYNC line in Pins when opening the sensor.
+        target_order: Strongest or closest target first in each zone.
+        sharpener_percent: Glare suppression from 0 through 99 percent.
+            None uses the firmware default.
+
+    Raises:
+        TypeError: The mode or target order has the wrong enum type.
+    """
+
+    grid_size: int = 4
+    frequency_hz: int = 5
+    mode: RangingMode = RangingMode.AUTONOMOUS
+    integration_time_ms: int | None = None
+    external_sync: bool = False
+    target_order: TargetOrder = TargetOrder.STRONGEST
+    sharpener_percent: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, RangingMode):
+            raise TypeError("mode must be a RangingMode")
+        if not isinstance(self.target_order, TargetOrder):
+            raise TypeError("target_order must be a TargetOrder")
+
+
+_DEFAULT_RANGING_CONFIG = RangingConfig()
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,33 +204,24 @@ class VL53L8CX:
         """Whether the Linux device has been closed."""
         return self._session.closed
 
-    def start(
-        self, *, grid_size: int = 4, frequency_hz: int = 5, external_sync: bool = False
-    ) -> None:
-        """Start ranging at the requested resolution and rate.
+    def start(self, config: RangingConfig = _DEFAULT_RANGING_CONFIG) -> None:
+        """Apply the settings and start ranging.
 
         Call stop() before changing settings or starting again.
 
         Args:
-            grid_size: Zones per side, either 4 for 4x4 or 8 for 8x8.
-            frequency_hz: Ranging rate in Hz. Use 1 to 60 for a 4x4 grid
-                or 1 to 15 for an 8x8 grid.
-            external_sync: Wait for host-controlled SYNC pulses. Configure
-                Pins.sync at open and call trigger() for each measurement.
+            config: Ranging settings. Defaults to 4x4 autonomous ranging at 5 Hz.
 
         Raises:
-            ValueError: The grid size or frequency is unsupported.
+            TypeError: The config or one of its fields has the wrong type.
+            ValueError: A setting or combination of settings is unsupported.
             RuntimeError: The sensor is closed or the previous session needs
                 to be stopped.
             OSError: The sensor could not be configured or started.
         """
-        grid_size = index(grid_size)
-        if grid_size not in (4, 8):
-            raise ValueError("grid_size must be 4 or 8")
-        if external_sync is False:
-            self._session.start(grid_size * grid_size, frequency_hz)
-        else:
-            self._session.start(grid_size * grid_size, frequency_hz, external_sync)
+        if not isinstance(config, RangingConfig):
+            raise TypeError("config must be a RangingConfig")
+        self._session.start(config)
 
     def trigger(self) -> None:
         """Pulse the configured SYNC line during a synchronized ranging session."""

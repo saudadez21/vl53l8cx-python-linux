@@ -248,8 +248,110 @@ static vl53l8cx_result close_locked(vl53l8cx_sensor *sensor)
     return result;
 }
 
-static vl53l8cx_result start_locked(vl53l8cx_sensor *sensor, uint8_t resolution,
-                                    uint8_t frequency_hz, bool external_sync)
+static vl53l8cx_result validate_ranging_config(const vl53l8cx_ranging_config *settings)
+{
+    if (settings->grid_size != 4 && settings->grid_size != 8) {
+        return invalid_argument("grid_size must be 4 or 8");
+    }
+    unsigned int max_frequency = settings->grid_size == 4 ? 60 : 15;
+    if (settings->frequency_hz == 0 || settings->frequency_hz > max_frequency) {
+        return invalid_argument(max_frequency == 60
+                                    ? "frequency_hz must be between 1 and 60"
+                                    : "frequency_hz must be between 1 and 15");
+    }
+    if (settings->mode != VL53L8CX_RANGING_MODE_AUTONOMOUS &&
+        settings->mode != VL53L8CX_RANGING_MODE_CONTINUOUS) {
+        return invalid_argument("invalid ranging mode");
+    }
+    if (settings->has_integration_time) {
+        if (settings->integration_time_ms < 2 || settings->integration_time_ms > 1000) {
+            return invalid_argument("integration_time_ms must be between 2 and 1000");
+        }
+        if (settings->mode == VL53L8CX_RANGING_MODE_CONTINUOUS) {
+            return invalid_argument("integration_time_ms requires autonomous mode");
+        }
+    }
+    if (settings->external_sync && settings->mode == VL53L8CX_RANGING_MODE_CONTINUOUS) {
+        return invalid_argument("external synchronization requires autonomous mode");
+    }
+    if (settings->target_order != VL53L8CX_TARGET_ORDER_STRONGEST &&
+        settings->target_order != VL53L8CX_TARGET_ORDER_CLOSEST) {
+        return invalid_argument("invalid target order");
+    }
+    if (settings->has_sharpener && settings->sharpener_percent > 99) {
+        return invalid_argument("sharpener_percent must be between 0 and 99");
+    }
+    return (vl53l8cx_result){0};
+}
+
+static vl53l8cx_result configure_ranging(VL53L8CX_Configuration *config,
+                                         uint8_t resolution,
+                                         const vl53l8cx_ranging_config *settings)
+{
+    config->platform.io_error = 0;
+    uint8_t status = vl53l8cx_set_resolution(config, resolution);
+    vl53l8cx_result result = uld_result(config, "set ranging resolution", status);
+    if (result.code != VL53L8CX_OK) {
+        return result;
+    }
+
+    status = vl53l8cx_set_ranging_mode(config, (uint8_t)settings->mode);
+    result = uld_result(config, "set ranging mode", status);
+    if (result.code != VL53L8CX_OK) {
+        return result;
+    }
+
+    status = vl53l8cx_set_ranging_frequency_hz(config, (uint8_t)settings->frequency_hz);
+    result = uld_result(config, "set ranging frequency", status);
+    if (result.code != VL53L8CX_OK) {
+        return result;
+    }
+
+    if (settings->mode == VL53L8CX_RANGING_MODE_AUTONOMOUS) {
+        /* Restore the ULD 2.0.1 default if no integration time was requested. */
+        uint32_t time_ms =
+            settings->has_integration_time ? settings->integration_time_ms : 10;
+        status = vl53l8cx_set_integration_time_ms(config, time_ms);
+        result = uld_result(config, "set integration time", status);
+        if (result.code != VL53L8CX_OK) {
+            return result;
+        }
+    }
+
+    status = vl53l8cx_set_target_order(config, (uint8_t)settings->target_order);
+    result = uld_result(config, "set target order", status);
+    if (result.code != VL53L8CX_OK) {
+        return result;
+    }
+
+    if (settings->has_sharpener) {
+        status = vl53l8cx_set_sharpener_percent(config,
+                                                (uint8_t)settings->sharpener_percent);
+    } else {
+        /* The ULD 2.0.1 default byte cannot be set with an integer percentage. */
+        uint8_t raw_sharpener = 3;
+        status = vl53l8cx_dci_replace_data(config, config->temp_buffer,
+                                           VL53L8CX_DCI_SHARPENER, 16, &raw_sharpener,
+                                           sizeof(raw_sharpener), 0xD);
+    }
+    result = uld_result(config, "set sharpener", status);
+    if (result.code != VL53L8CX_OK) {
+        return result;
+    }
+
+    if (config->platform.sync_fd >= 0) {
+        int error = vl53l8cx_gpio_set(config->platform.sync_fd, false);
+        if (error != 0) {
+            return error_result("drive SYNC GPIO low", error);
+        }
+        status = vl53l8cx_set_external_sync_pin_enable(config, settings->external_sync);
+        result = uld_result(config, "configure external synchronization", status);
+    }
+    return result;
+}
+
+static vl53l8cx_result start_locked(vl53l8cx_sensor *sensor,
+                                    const vl53l8cx_ranging_config *settings)
 {
     if (sensor->state == SENSOR_CLOSED) {
         return invalid_state("sensor is closed");
@@ -260,42 +362,22 @@ static vl53l8cx_result start_locked(vl53l8cx_sensor *sensor, uint8_t resolution,
     if (!sensor->lp_enabled) {
         return invalid_state("enable I2C through LP before starting ranging");
     }
-    if (external_sync && sensor->config.platform.sync_fd < 0) {
+    if (settings->external_sync && sensor->config.platform.sync_fd < 0) {
         return invalid_argument("external synchronization requires a SYNC GPIO");
     }
 
-    sensor->config.platform.io_error = 0;
-    uint8_t status = vl53l8cx_set_resolution(&sensor->config, resolution);
-    vl53l8cx_result result =
-        uld_result(&sensor->config, "set ranging resolution", status);
+    uint8_t resolution =
+        settings->grid_size == 4 ? VL53L8CX_RESOLUTION_4X4 : VL53L8CX_RESOLUTION_8X8;
+    vl53l8cx_result result = configure_ranging(&sensor->config, resolution, settings);
     if (result.code != VL53L8CX_OK) {
         return result;
-    }
-
-    status = vl53l8cx_set_ranging_frequency_hz(&sensor->config, frequency_hz);
-    result = uld_result(&sensor->config, "set ranging frequency", status);
-    if (result.code != VL53L8CX_OK) {
-        return result;
-    }
-
-    if (sensor->config.platform.sync_fd >= 0) {
-        int error = vl53l8cx_gpio_set(sensor->config.platform.sync_fd, false);
-        if (error != 0) {
-            return error_result("drive SYNC GPIO low", error);
-        }
-        status = vl53l8cx_set_external_sync_pin_enable(&sensor->config, external_sync);
-        result =
-            uld_result(&sensor->config, "configure external synchronization", status);
-        if (result.code != VL53L8CX_OK) {
-            return result;
-        }
     }
 
     /* A failed ULD start may have already started the hardware. */
     ++sensor->generation;
-    sensor->config.platform.external_sync = external_sync;
+    sensor->config.platform.external_sync = settings->external_sync;
     sensor->state = SENSOR_NEEDS_STOP;
-    status = vl53l8cx_start_ranging(&sensor->config);
+    uint8_t status = vl53l8cx_start_ranging(&sensor->config);
     result = uld_result(&sensor->config, "start ranging", status);
     if (result.code == VL53L8CX_OK &&
         sensor->config.platform.ranging_resolution != resolution) {
@@ -309,24 +391,17 @@ static vl53l8cx_result start_locked(vl53l8cx_sensor *sensor, uint8_t resolution,
     return result;
 }
 
-vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor, unsigned int resolution,
-                                      unsigned int frequency_hz, bool external_sync,
+vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor,
+                                      const vl53l8cx_ranging_config *settings,
                                       uint64_t *generation)
 {
-    if (resolution != VL53L8CX_RESOLUTION_4X4 &&
-        resolution != VL53L8CX_RESOLUTION_8X8) {
-        return invalid_argument("resolution must be 16 or 64 zones");
-    }
-    unsigned int max_frequency = resolution == VL53L8CX_RESOLUTION_4X4 ? 60 : 15;
-    if (frequency_hz == 0 || frequency_hz > max_frequency) {
-        return invalid_argument(max_frequency == 60
-                                    ? "frequency_hz must be between 1 and 60"
-                                    : "frequency_hz must be between 1 and 15");
+    vl53l8cx_result result = validate_ranging_config(settings);
+    if (result.code != VL53L8CX_OK) {
+        return result;
     }
 
     pthread_mutex_lock(&sensor->mutex);
-    vl53l8cx_result result =
-        start_locked(sensor, (uint8_t)resolution, (uint8_t)frequency_hz, external_sync);
+    result = start_locked(sensor, settings);
     if (generation != NULL) {
         *generation = sensor->generation;
     }

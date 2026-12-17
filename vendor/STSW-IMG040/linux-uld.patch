@@ -1,5 +1,5 @@
 diff --git a/src/vl53l8cx_api.c b/src/vl53l8cx_api.c
-index 4285b7e..c4e0f17 100644
+index 4285b7e..31644df 100644
 --- a/src/vl53l8cx_api.c
 +++ b/src/vl53l8cx_api.c
 @@ -365,7 +365,7 @@ uint8_t vl53l8cx_init(
@@ -94,7 +94,10 @@ index 4285b7e..c4e0f17 100644
 +			|| (frame_size > sizeof(p_dev->temp_buffer))
 +			|| (frame_size > UINT16_MAX) || (frame_size % BLOCK_HEADER_SIZE != 0)
 +			|| ((zones != VL53L8CX_RESOLUTION_4X4) && (zones != VL53L8CX_RESOLUTION_8X8)))
-+	{
+ 	{
+-		bh_ptr = (union Block_header *)&(p_dev->temp_buffer[i]);
+-		if ((bh_ptr->type > (uint32_t)0x1) 
+-                    && (bh_ptr->type < (uint32_t)0xd))
 +		return VL53L8CX_STATUS_CORRUPTED_FRAME;
 +	}
 +
@@ -111,10 +114,7 @@ index 4285b7e..c4e0f17 100644
 +	/* Exclude the frame header and opaque trailer words from the result blocks. */
 +	const uint32_t data_end = frame_size - FRAME_TRAILER_SIZE;
 +	for (i = FRAME_HEADER_SIZE; i < data_end; i += BLOCK_HEADER_SIZE)
- 	{
--		bh_ptr = (union Block_header *)&(p_dev->temp_buffer[i]);
--		if ((bh_ptr->type > (uint32_t)0x1) 
--                    && (bh_ptr->type < (uint32_t)0xd))
++	{
 +		(void)memcpy(&bh.bytes, &p_dev->temp_buffer[i], sizeof(bh.bytes));
 +		if ((bh.type > (uint32_t)0x1) 
 +                    && (bh.type < (uint32_t)0xd))
@@ -275,3 +275,134 @@ index 4285b7e..c4e0f17 100644
  }
  
  uint8_t vl53l8cx_get_resolution(
+@@ -933,16 +1031,28 @@ uint8_t vl53l8cx_set_resolution(
+ 			status |= vl53l8cx_dci_read_data(p_dev,
+ 					p_dev->temp_buffer,
+ 					VL53L8CX_DCI_DSS_CONFIG, 16);
++			if(status != VL53L8CX_STATUS_OK)
++			{
++				return status;
++			}
+ 			p_dev->temp_buffer[0x04] = 64;
+ 			p_dev->temp_buffer[0x06] = 64;
+ 			p_dev->temp_buffer[0x09] = 4;
+ 			status |= vl53l8cx_dci_write_data(p_dev,
+ 					p_dev->temp_buffer,
+ 					VL53L8CX_DCI_DSS_CONFIG, 16);
++			if(status != VL53L8CX_STATUS_OK)
++			{
++				return status;
++			}
+ 
+ 			status |= vl53l8cx_dci_read_data(p_dev,
+ 					p_dev->temp_buffer,
+ 					VL53L8CX_DCI_ZONE_CONFIG, 8);
++			if(status != VL53L8CX_STATUS_OK)
++			{
++				return status;
++			}
+ 			p_dev->temp_buffer[0x00] = 4;
+ 			p_dev->temp_buffer[0x01] = 4;
+ 			p_dev->temp_buffer[0x04] = 8;
+@@ -956,16 +1066,28 @@ uint8_t vl53l8cx_set_resolution(
+ 			status |= vl53l8cx_dci_read_data(p_dev,
+ 					p_dev->temp_buffer,
+ 					VL53L8CX_DCI_DSS_CONFIG, 16);
++			if(status != VL53L8CX_STATUS_OK)
++			{
++				return status;
++			}
+ 			p_dev->temp_buffer[0x04] = 16;
+ 			p_dev->temp_buffer[0x06] = 16;
+ 			p_dev->temp_buffer[0x09] = 1;
+ 			status |= vl53l8cx_dci_write_data(p_dev,
+ 					p_dev->temp_buffer,
+ 					VL53L8CX_DCI_DSS_CONFIG, 16);
++			if(status != VL53L8CX_STATUS_OK)
++			{
++				return status;
++			}
+ 
+ 			status |= vl53l8cx_dci_read_data(p_dev,
+ 					p_dev->temp_buffer,
+ 					VL53L8CX_DCI_ZONE_CONFIG, 8);
++			if(status != VL53L8CX_STATUS_OK)
++			{
++				return status;
++			}
+ 			p_dev->temp_buffer[0x00] = 8;
+ 			p_dev->temp_buffer[0x01] = 8;
+ 			p_dev->temp_buffer[0x04] = 4;
+@@ -977,11 +1099,19 @@ uint8_t vl53l8cx_set_resolution(
+ 			break;
+ 
+ 		default:
+-			status = VL53L8CX_STATUS_INVALID_PARAM;
+-			break;
++			return VL53L8CX_STATUS_INVALID_PARAM;
+ 		}
+ 
++	if(status != VL53L8CX_STATUS_OK)
++	{
++		return status;
++	}
++
+ 	status |= _vl53l8cx_send_offset_data(p_dev, resolution);
++	if(status != VL53L8CX_STATUS_OK)
++	{
++		return status;
++	}
+ 	status |= _vl53l8cx_send_xtalk_data(p_dev, resolution);
+ 
+ 	return status;
+@@ -1152,6 +1282,10 @@ uint8_t vl53l8cx_set_ranging_mode(
+ 
+ 	status |= vl53l8cx_dci_read_data(p_dev, p_dev->temp_buffer,
+ 			VL53L8CX_DCI_RANGING_MODE, 8);
++	if(status != VL53L8CX_STATUS_OK)
++	{
++		return status;
++	}
+ 
+ 	switch(ranging_mode)
+ 	{
+@@ -1168,12 +1302,15 @@ uint8_t vl53l8cx_set_ranging_mode(
+ 			break;
+ 
+ 		default:
+-			status = VL53L8CX_STATUS_INVALID_PARAM;
+-			break;
++			return VL53L8CX_STATUS_INVALID_PARAM;
+ 	}
+ 
+ 	status |= vl53l8cx_dci_write_data(p_dev, p_dev->temp_buffer,
+ 			VL53L8CX_DCI_RANGING_MODE, (uint16_t)8);
++	if(status != VL53L8CX_STATUS_OK)
++	{
++		return status;
++	}
+ 
+ 	status |= vl53l8cx_dci_write_data(p_dev, (uint8_t*)&single_range,
+ 			VL53L8CX_DCI_SINGLE_RANGE,
+@@ -1213,6 +1350,10 @@ uint8_t vl53l8cx_set_external_sync_pin_enable(
+ 
+ 	status |= vl53l8cx_dci_read_data(p_dev, p_dev->temp_buffer,
+ 			VL53L8CX_DCI_SYNC_PIN, 4);
++	if(status != VL53L8CX_STATUS_OK)
++	{
++		return status;
++	}
+         tmp = (uint32_t)p_dev->temp_buffer[3];
+ 
+ 	/* Update bit 1 with mask (set sync pause bit) */
+@@ -1372,6 +1513,10 @@ uint8_t vl53l8cx_dci_replace_data(
+ 	uint8_t status = VL53L8CX_STATUS_OK;
+ 
+ 	status |= vl53l8cx_dci_read_data(p_dev, data, index, data_size);
++	if(status != VL53L8CX_STATUS_OK)
++	{
++		return status;
++	}
+ 	(void)memcpy(&(data[new_data_pos]), new_data, new_data_size);
+ 	status |= vl53l8cx_dci_write_data(p_dev, data, index, data_size);
+ 

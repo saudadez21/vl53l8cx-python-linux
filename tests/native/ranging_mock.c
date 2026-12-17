@@ -10,6 +10,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "gpio.h"
 #include "vl53l8cx_api.h"
 
 static bool stop_timeout;
@@ -18,6 +19,9 @@ static bool interrupt_start;
 static bool interrupt_read;
 static bool init_failure;
 static bool start_failure;
+static bool integration_failure;
+static int config_log_fd = -1;
+static int sync_gpio_fd = -1;
 static int notify_fd = -1;
 static int release_fd = -1;
 
@@ -92,6 +96,11 @@ static int mock_open(VL53L8CX_Platform *platform, const char *device)
     stop_go2_status = 0x84;
     interrupt_start = strcmp(device, "interrupt-start") == 0;
     interrupt_read = strcmp(device, "interrupt-read") == 0;
+    config_log_fd = -1;
+    int fail_integration;
+    bool trace_config =
+        sscanf(device, "config-log:%d:%d", &config_log_fd, &fail_integration) == 2;
+    integration_failure = trace_config && fail_integration != 0;
     notify_fd = -1;
     release_fd = -1;
     const char *path = "/dev/null";
@@ -104,8 +113,8 @@ static int mock_open(VL53L8CX_Platform *platform, const char *device)
     } else if (sscanf(device, "stop-unexpected:%d", &unexpected_go2_status) == 1 &&
                (unexpected_go2_status == 0 || unexpected_go2_status == 1)) {
         stop_go2_status = (uint8_t)unexpected_go2_status;
-    } else if (!stop_timeout && !interrupt_start && !interrupt_read && !init_failure &&
-               strcmp(device, "not-ready") != 0 &&
+    } else if (!trace_config && !stop_timeout && !interrupt_start && !interrupt_read &&
+               !init_failure && strcmp(device, "not-ready") != 0 &&
                sscanf(device, "blocking-stop:%d:%d", &notify_fd, &release_fd) != 2) {
         return EINVAL;
     }
@@ -148,10 +157,57 @@ uint8_t __wrap_vl53l8cx_init(VL53L8CX_Configuration *device)
     return VL53L8CX_STATUS_OK;
 }
 
+static void trace_setting(const char *name, uint32_t value)
+{
+    if (config_log_fd >= 0) {
+        (void)dprintf(config_log_fd, "%s %u\n", name, (unsigned int)value);
+    }
+}
+
+int __wrap_vl53l8cx_gpio_request(const vl53l8cx_gpio_line *line, bool output,
+                                 bool initial_high, int *fd)
+{
+    if (strcmp(line->chip, "mock-sync") != 0 || !output || initial_high) {
+        return EINVAL;
+    }
+    sync_gpio_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (sync_gpio_fd < 0) {
+        return errno;
+    }
+    *fd = sync_gpio_fd;
+    return 0;
+}
+
+int __wrap_vl53l8cx_gpio_set(int fd, bool high)
+{
+    if (fd != sync_gpio_fd) {
+        return EBADF;
+    }
+    trace_setting("gpio-state", high);
+    return 0;
+}
+
+int __wrap_vl53l8cx_gpio_pulse(int fd)
+{
+    if (fd != sync_gpio_fd) {
+        return EBADF;
+    }
+    trace_setting("gpio-pulse", 0);
+    return 0;
+}
+
 uint8_t __wrap_vl53l8cx_set_resolution(VL53L8CX_Configuration *device,
                                        uint8_t resolution)
 {
+    trace_setting("resolution", resolution);
     device->platform.ranging_resolution = resolution;
+    return VL53L8CX_STATUS_OK;
+}
+
+uint8_t __wrap_vl53l8cx_set_ranging_mode(VL53L8CX_Configuration *device, uint8_t mode)
+{
+    (void)device;
+    trace_setting("mode", mode);
     return VL53L8CX_STATUS_OK;
 }
 
@@ -159,12 +215,63 @@ uint8_t __wrap_vl53l8cx_set_ranging_frequency_hz(VL53L8CX_Configuration *device,
                                                  uint8_t frequency)
 {
     (void)device;
-    (void)frequency;
+    trace_setting("frequency", frequency);
+    return VL53L8CX_STATUS_OK;
+}
+
+uint8_t __wrap_vl53l8cx_set_integration_time_ms(VL53L8CX_Configuration *device,
+                                                uint32_t integration_ms)
+{
+    trace_setting("integration", integration_ms);
+    if (integration_failure) {
+        integration_failure = false;
+        device->platform.io_error = EREMOTEIO;
+        return VL53L8CX_STATUS_ERROR;
+    }
+    return VL53L8CX_STATUS_OK;
+}
+
+uint8_t __wrap_vl53l8cx_set_target_order(VL53L8CX_Configuration *device, uint8_t order)
+{
+    (void)device;
+    trace_setting("target-order", order);
+    return VL53L8CX_STATUS_OK;
+}
+
+uint8_t __wrap_vl53l8cx_set_sharpener_percent(VL53L8CX_Configuration *device,
+                                              uint8_t percent)
+{
+    (void)device;
+    trace_setting("sharpener-percent", percent);
+    return VL53L8CX_STATUS_OK;
+}
+
+uint8_t __wrap_vl53l8cx_dci_replace_data(VL53L8CX_Configuration *device, uint8_t *data,
+                                         uint32_t index, uint16_t data_size,
+                                         uint8_t *new_data, uint16_t new_data_size,
+                                         uint16_t new_data_pos)
+{
+    (void)device;
+    (void)data;
+    if (index != VL53L8CX_DCI_SHARPENER || data_size != 16 || new_data_size != 1 ||
+        new_data_pos != 0xD) {
+        return VL53L8CX_STATUS_INVALID_PARAM;
+    }
+    trace_setting("factory-sharpener", new_data[0]);
+    return VL53L8CX_STATUS_OK;
+}
+
+uint8_t __wrap_vl53l8cx_set_external_sync_pin_enable(VL53L8CX_Configuration *device,
+                                                     uint8_t enable)
+{
+    (void)device;
+    trace_setting("external-sync", enable);
     return VL53L8CX_STATUS_OK;
 }
 
 uint8_t __wrap_vl53l8cx_start_ranging(VL53L8CX_Configuration *device)
 {
+    trace_setting("start", 0);
     if (start_failure) {
         device->platform.io_error = EREMOTEIO;
         return VL53L8CX_STATUS_ERROR;

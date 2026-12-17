@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "sensor.h"
+#include "vl53l8cx_api.h"
 
 typedef struct {
     PyObject *sensor_type;
@@ -207,6 +208,13 @@ static PyObject *native_probe(PyObject *module, PyObject *args)
 
 static int native_exec(PyObject *module)
 {
+    if (PyModule_AddIntMacro(module, VL53L8CX_RANGING_MODE_AUTONOMOUS) < 0 ||
+        PyModule_AddIntMacro(module, VL53L8CX_RANGING_MODE_CONTINUOUS) < 0 ||
+        PyModule_AddIntMacro(module, VL53L8CX_TARGET_ORDER_STRONGEST) < 0 ||
+        PyModule_AddIntMacro(module, VL53L8CX_TARGET_ORDER_CLOSEST) < 0) {
+        return -1;
+    }
+
     module_state *state = PyModule_GetState(module);
     state->sensor_type = vl53l8cx_sensor_type_new(module);
     if (state->sensor_type == NULL) {

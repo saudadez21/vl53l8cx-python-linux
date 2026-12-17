@@ -1,0 +1,93 @@
+# Cubie A7S hardware validation
+
+Tests used a [Cubie A7S with a Pololu #3419](hardware/cubie-a7s.md) running
+Debian 13 (aarch64), Radxa Linux 6.6, and CPython 3.13.5.
+
+| Interface | Controller | Clock   | Overlay                       |
+| --------- | ---------- | ------- | ----------------------------- |
+| I2C       | TWI7       | 400 kHz | `sun60iw2p1-twi7.dtbo`        |
+| SPI       | SPI1 CS0   | 2 MHz   | `sun60iw2p1-spi1-spidev.dtbo` |
+
+Both buses passed detection, 4×4 and 8×8 ranging at 5 Hz, and a frame read
+after closing and reopening the device.
+
+## Polling throughput
+
+Each run lasted 120 seconds after five warm-up frames. The test counted
+read errors and continued polling. The delivered rate counts only frames
+received by Python.
+
+| Interface | Resolution | Configured rate | Frames received | Delivered frames/s | Read errors |
+| --------- | ---------- | --------------: | --------------: | -----------------: | ----------: |
+| I2C       | 4×4        |            5 Hz |             611 |               5.09 |           0 |
+| I2C       | 4×4        |           15 Hz |           1,795 |              14.96 |           0 |
+| I2C       | 4×4        |           30 Hz |           3,484 |              29.03 |           0 |
+| I2C       | 4×4        |           45 Hz |           5,366 |              44.71 |           0 |
+| I2C       | 4×4        |           60 Hz |           6,794 |              56.61 |           0 |
+| I2C       | 8×8        |            5 Hz |             610 |               5.08 |           0 |
+| I2C       | 8×8        |           10 Hz |           1,207 |              10.05 |           0 |
+| I2C       | 8×8        |           15 Hz |           1,790 |              14.91 |           0 |
+| SPI       | 4×4        |            5 Hz |             612 |               5.10 |           1 |
+| SPI       | 4×4        |           15 Hz |           1,794 |              14.95 |           5 |
+| SPI       | 4×4        |           30 Hz |           3,576 |              29.80 |           8 |
+| SPI       | 4×4        |           45 Hz |           5,281 |              44.00 |           1 |
+| SPI       | 4×4        |           60 Hz |           6,858 |              57.15 |           9 |
+| SPI       | 8×8        |            5 Hz |             611 |               5.08 |           1 |
+| SPI       | 8×8        |           10 Hz |           1,207 |              10.05 |           1 |
+| SPI       | 8×8        |           15 Hz |           1,789 |              14.90 |           1 |
+
+Every SPI run in the table had at least one read error. The cause is
+still unknown.
+
+## I2C address tests
+
+These tests require the [development setup](packaging.md#development-setup)
+and an I2C connection. Set `VL53L8CX_TEST_I2C_ADDRESS` to an
+[unused address](hardware.md#change-the-i2c-address) to enable them.
+
+```sh
+VL53L8CX_I2C_DEVICE=/dev/i2c-7 VL53L8CX_TEST_I2C_ADDRESS=0x2a \
+python -m pytest -rs -m hardware -k i2c_address
+```
+
+The sensor ranged at `0x2a` and remained detectable after the switch
+back to `0x29`.
+
+## Optional GPIO hardware tests
+
+Connect the [auxiliary GPIO lines](hardware/cubie-a7s.md#auxiliary-gpio-on-the-30-pin-header)
+and complete the [development setup](packaging.md#development-setup).
+Run the commands from the repository root. The INT edge test uses
+`gpiomon` from libgpiod v2.
+
+Both buses showed INT falling edges and returned 4×4 and 8×8 frames
+with INT. With the sensor configured for 5 Hz, each SYNC pulse produced
+one frame.
+
+### I2C
+
+The I2C tests use INT, SYNC, and LP.
+
+```sh
+VL53L8CX_I2C_DEVICE=/dev/i2c-7 \
+VL53L8CX_INT_CHIP=/dev/gpiochip0 VL53L8CX_INT_OFFSET=33 \
+VL53L8CX_SYNC_CHIP=/dev/gpiochip0 VL53L8CX_SYNC_OFFSET=37 \
+VL53L8CX_LP_CHIP=/dev/gpiochip0 VL53L8CX_LP_OFFSET=312 \
+python -m pytest -m hardware tests/hardware/test_hardware.py
+```
+
+LP low disabled I2C communication. LP high restored ranging.
+
+### SPI
+
+The SPI tests use INT and SYNC.
+
+```sh
+VL53L8CX_SPI_DEVICE=/dev/spidev1.0 \
+VL53L8CX_INT_CHIP=/dev/gpiochip0 VL53L8CX_INT_OFFSET=33 \
+VL53L8CX_SYNC_CHIP=/dev/gpiochip0 VL53L8CX_SYNC_OFFSET=37 \
+python -m pytest -m hardware tests/hardware/test_hardware.py
+```
+
+A separate 5 Hz run completed 20 opens and 120 frame reads without timeouts
+across both grid sizes, using polling and INT with SYNC.

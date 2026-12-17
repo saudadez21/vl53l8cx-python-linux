@@ -1,13 +1,23 @@
 # Documentation
 
+## Getting started
+
+1. [Set up I2C or SPI on Linux](hardware.md).
+   [Example wiring for the Cubie A7S and Pololu #3419](hardware/cubie-a7s.md)
+2. [Install the driver](../README.md#installation).
+3. [Detect the sensor and read one frame](../README.md#check-the-connection).
+4. [Interpret distances, status codes, and zone numbers](ranging.md#interpret-a-frame).
+
 ## Using the library
 
-- [Installation and current support](../README.md#installation)
-- [Linux hardware setup](hardware.md)
-- [Cubie A7S with the Pololu VL53L8CX carrier](hardware/cubie-a7s.md)
-- [I2C and SPI ranging](ranging.md)
+- [Read frames in a loop](ranging.md#read-repeatedly)
+- [Set the grid size, frame rate, and target selection](ranging.md#ranging-configuration)
+- [Change the I2C address](hardware.md#change-the-i2c-address)
+- [Use optional GPIO lines for INT, SYNC, or LP](gpio.md)
+- [Troubleshoot device access and communication](hardware.md#troubleshooting)
 
 ## Development
 
 - [Development guide](packaging.md)
+- [Cubie A7S test results and GPIO tests](validation.md)
 - [Driver architecture](architecture.md)

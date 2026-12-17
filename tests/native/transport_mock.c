@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "vl53l8cx_api.h"
 
@@ -18,6 +19,7 @@ enum { TEST_ADDRESS = 0x2A, TEST_SPEED_HZ = 1500000 };
 typedef enum { I2C, SPI } bus_kind;
 typedef enum { TRANSFER_OK, SHORT_READ, WRITE_ERROR } transfer_fault;
 typedef enum { MATCHING_ID, WRONG_REVISION, SHORT_ID_READ } probe_reply;
+typedef enum { NO_DCI_FAILURE, DCI_PAYLOAD_ERROR, DCI_MCU_ERROR } dci_failure;
 
 static bus_kind bus;
 static int adapter_fd;
@@ -30,15 +32,44 @@ static uint32_t transferred;
 static uint32_t chunk_size;
 static transfer_fault fault;
 static bool reading;
+static dci_failure dci_fault;
+static unsigned int dci_step;
 
 static uint8_t payload_byte(uint32_t offset)
 {
     return (uint8_t)(offset ^ (offset >> 8));
 }
 
+static int exchange_failed_dci_read(uint16_t reg, uint8_t *read_buffer,
+                                    const uint8_t *write_buffer, uint32_t size)
+{
+    unsigned int step = dci_step++;
+    if (step == 0) {
+        /* The DCI request is the only write permitted when the read fails. */
+        assert(reg == VL53L8CX_UI_CMD_END - 11 && size == 12);
+        assert(write_buffer != NULL && write_buffer[9] == 0x02);
+        return TRANSFER_OK;
+    }
+    if (step == 1) {
+        assert(reg == VL53L8CX_UI_CMD_STATUS && size == 4 && read_buffer != NULL);
+        memset(read_buffer, 0, size);
+        read_buffer[1] = 0x03;
+        if (dci_fault == DCI_MCU_ERROR) {
+            read_buffer[2] = 0x7f;
+        }
+        return TRANSFER_OK;
+    }
+    assert(step == 2 && reg == VL53L8CX_UI_CMD_START && read_buffer != NULL);
+    memset(read_buffer, 0, size);
+    return dci_fault == DCI_PAYLOAD_ERROR ? SHORT_READ : TRANSFER_OK;
+}
+
 static int exchange(uint16_t reg, uint8_t *read_buffer, const uint8_t *write_buffer,
                     uint32_t size)
 {
+    if (dci_fault != NO_DCI_FAILURE) {
+        return exchange_failed_dci_read(reg, read_buffer, write_buffer, size);
+    }
     if (probing) {
         /* Sensor identity uses the same bank select and reads on both buses. */
         static const uint16_t registers[] = {0x7fff, 0, 1, 0x7fff};
@@ -185,6 +216,26 @@ static void check_probe(VL53L8CX_Configuration *sensor, probe_reply response,
     probing = false;
 }
 
+static void check_failed_dci_read(VL53L8CX_Configuration *sensor,
+                                  uint8_t (*set_config)(VL53L8CX_Configuration *,
+                                                        uint8_t),
+                                  uint8_t value)
+{
+    dci_fault = DCI_PAYLOAD_ERROR;
+    dci_step = 0;
+    sensor->platform.io_error = 0;
+    assert(set_config(sensor, value) != VL53L8CX_STATUS_OK);
+    assert(dci_step == 3 && sensor->platform.io_error == EIO);
+
+    dci_fault = DCI_MCU_ERROR;
+    dci_step = 0;
+    sensor->platform.io_error = 0;
+    assert(set_config(sensor, value) == VL53L8CX_MCU_ERROR);
+    assert(dci_step >= 2 && sensor->platform.io_error == 0);
+
+    dci_fault = NO_DCI_FAILURE;
+}
+
 static void check_bus(bus_kind kind, uint32_t chunk, uint32_t write_size)
 {
     VL53L8CX_Configuration sensor = {0};
@@ -238,6 +289,14 @@ static void check_bus(bus_kind kind, uint32_t chunk, uint32_t write_size)
     uint16_t last_register = bus == SPI ? 0x7fff : 0xffff;
     assert(VL53L8CX_WrMulti(platform, last_register, data, 2) != VL53L8CX_STATUS_OK);
     assert(platform->io_error == EINVAL);
+
+    check_failed_dci_read(&sensor, vl53l8cx_set_resolution, VL53L8CX_RESOLUTION_4X4);
+    check_failed_dci_read(&sensor, vl53l8cx_set_resolution, VL53L8CX_RESOLUTION_8X8);
+    check_failed_dci_read(&sensor, vl53l8cx_set_ranging_mode,
+                          VL53L8CX_RANGING_MODE_CONTINUOUS);
+    check_failed_dci_read(&sensor, vl53l8cx_set_external_sync_pin_enable, 1);
+    check_failed_dci_read(&sensor, vl53l8cx_set_ranging_frequency_hz, 30);
+
     assert(vl53l8cx_platform_close(platform) == 0);
     assert(fcntl(adapter_fd, F_GETFD) == -1 && errno == EBADF);
 }

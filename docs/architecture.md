@@ -1,50 +1,42 @@
 # Driver architecture
 
-The package provides I2C and SPI detection and ranging through a CPython
-extension.
-
 | Layer                      | Responsibility |
-| -------------------------- | --- |
-| Python interface           | Choose connection settings and defaults, manage the context, and return immutable frames. |
-| CPython extension          | Convert arguments and results, translate errors, and release the GIL during device operations. |
-| C session                  | Own the device, run the shared probe and ranging lifecycle, and serialize sensor operations. |
-| ST Ultra Lite Driver (ULD) | Detect and initialize the sensor, manage ranging, and decode frames. |
-| Linux platform             | Implement the ULD hooks and route register I/O through the selected transport. |
+| -------------------------- | -------------- |
+| Python API                 | Connection settings, default bus, `RangingConfig`, context management, immutable frames |
+| CPython extension          | Argument and result conversion, exception translation, GIL release during device I/O |
+| C session                  | Device lifetime, configuration, synchronization, and error recovery |
+| ST Ultra Lite Driver (ULD) | Sensor detection, firmware initialization, ranging, and frame decoding |
+| Linux platform             | ULD register hooks, I2C and SPI transfers, and GPIO access |
+
+The C session builds independently of CPython. Setuptools links it with the
+[ST ULD](../vendor/STSW-IMG040/README.md), Linux platform, and Python bindings
+in a single extension.
 
 ## Transport
 
-The I2C transport uses Linux 7-bit addresses and combined `I2C_RDWR`
-transactions for register reads. The SPI transport uses `SPI_IOC_MESSAGE`
-with one transfer per chunk so the register command and payload share one
-chip-select assertion. Both transports use the same ULD register hooks.
-[Linux I2C interface](https://docs.kernel.org/i2c/dev-interface.html)
-and [Linux SPI interface](https://docs.kernel.org/spi/spidev.html)
+[Linux I2C](https://docs.kernel.org/i2c/dev-interface.html) uses 7-bit
+addresses and combined `I2C_RDWR` transactions for register reads.
+[Linux SPI](https://docs.kernel.org/spi/spidev.html) uses one
+`SPI_IOC_MESSAGE` transfer per chunk to keep chip select asserted across
+the register command and payload.
 
 ## Device sessions
 
-`VL53L8CX.open()` and `VL53L8CX.probe()` accept the same `I2C` and `SPI`
-settings. The Python class owns the default bus. The C core selects a
-transport and checks the identity. A probe closes the device when the check
-finishes. Opening a ranging session continues with firmware initialization
-on the same descriptor.
+Both `probe()` and `open()` check the sensor ID. A probe closes the descriptor.
+An open session keeps it for firmware initialization and ranging.
 
-The C session compiles independently of CPython. It owns the ULD state,
-checks data readiness and reads a frame under one mutex, and waits between
-polls outside the mutex. The polling deadline uses a monotonic clock. A
-pending read detects changes to its ranging session. Start, stop, and close
-preserve the first transport error if cleanup also fails.
+The extension copies `RangingConfig` into a C struct before releasing the GIL.
+The session validates values before narrowing them to ULD argument widths.
+Each `start()` applies all settings, including defaults, under the session mutex.
 
-Optional GPIO lines belong to the same session. INT supplies a falling edge
-to the wait between readiness checks. SYNC starts a measurement on a host
-pulse, and the platform can pulse it again after the MCU stop request.
-LP controls I2C communication while the session is idle.
+The same mutex protects the readiness check and frame read. Between checks,
+readers wait outside the mutex for a timer or INT falling edge. A monotonic
+deadline bounds polling. A session generation counter prevents a pending read
+from consuming a frame after a restart.
 
-The ULD decoder validates blocks in the same pass that extracts payloads.
-The Linux platform retains the zone count read at startup for those checks.
-The build enables distance, target status, and target count as ranging
-outputs, with one target slot per zone.
+The ULD decoder checks blocks against the active zone count while decoding
+distance, status, and target count for one target slot per zone.
 
-Setuptools builds the extension, the Linux platform, and the ST ULD as one
-module. See the [vendor provenance](../vendor/STSW-IMG040/README.md) for the
-exact ST source release.
-[STSW-IMG040](https://www.st.com/en/embedded-software/stsw-img040.html)
+During externally triggered ranging, the platform pulses SYNC after the MCU
+stop request. If cleanup also fails, the session preserves the first transport
+error.

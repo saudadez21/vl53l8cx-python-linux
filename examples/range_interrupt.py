@@ -2,7 +2,7 @@
 
 import argparse
 
-from vl53l8cx import I2C, SPI, VL53L8CX, GPIOLine, Pins
+from vl53l8cx import I2C, SPI, VL53L8CX, GPIOLine, Pins, RangingConfig
 
 
 def main() -> None:
@@ -34,7 +34,7 @@ def main() -> None:
     pins = Pins(interrupt=GPIOLine(args.gpio_chip, args.gpio_offset))
     try:
         with VL53L8CX.open(args.device, bus=bus, pins=pins) as sensor:
-            sensor.start(grid_size=args.grid_size)
+            sensor.start(RangingConfig(grid_size=args.grid_size))
             frame = sensor.read()
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")

@@ -63,30 +63,53 @@ static void sensor_dealloc(PyObject *object)
     Py_DECREF(type);
 }
 
-static PyObject *sensor_start(PyObject *object, PyObject *args)
+static int config_uint32(PyObject *config, const char *name, uint32_t *value,
+                         bool *present)
+{
+    PyObject *field = PyObject_GetAttrString(config, name);
+    if (field == NULL) {
+        return 0;
+    }
+    bool omitted = present != NULL && field == Py_None;
+    if (present != NULL) {
+        *present = !omitted;
+    }
+    int ok = omitted || vl53l8cx_parse_uint32(field, value);
+    Py_DECREF(field);
+    return ok;
+}
+
+static PyObject *sensor_start(PyObject *object, PyObject *config)
 {
     sensor_object *self = (sensor_object *)object;
-    PyObject *resolution_arg;
-    PyObject *frequency_arg;
-    PyObject *external_sync_arg = Py_False;
-    if (!PyArg_ParseTuple(args, "OO|O!:start", &resolution_arg, &frequency_arg,
-                          &PyBool_Type, &external_sync_arg)) {
+    vl53l8cx_ranging_config settings = {0};
+    if (!config_uint32(config, "grid_size", &settings.grid_size, NULL) ||
+        !config_uint32(config, "frequency_hz", &settings.frequency_hz, NULL) ||
+        !config_uint32(config, "mode", &settings.mode, NULL) ||
+        !config_uint32(config, "integration_time_ms", &settings.integration_time_ms,
+                       &settings.has_integration_time) ||
+        !config_uint32(config, "target_order", &settings.target_order, NULL) ||
+        !config_uint32(config, "sharpener_percent", &settings.sharpener_percent,
+                       &settings.has_sharpener)) {
         return NULL;
     }
 
-    uint32_t resolution;
-    uint32_t frequency;
-    if (!vl53l8cx_parse_uint32(resolution_arg, &resolution) ||
-        !vl53l8cx_parse_uint32(frequency_arg, &frequency)) {
+    PyObject *sync = PyObject_GetAttrString(config, "external_sync");
+    if (sync == NULL) {
         return NULL;
     }
+    if (!PyBool_Check(sync)) {
+        Py_DECREF(sync);
+        PyErr_SetString(PyExc_TypeError, "external_sync must be a bool");
+        return NULL;
+    }
+    settings.external_sync = sync == Py_True;
+    Py_DECREF(sync);
 
-    bool external_sync = external_sync_arg == Py_True;
     uint64_t generation;
     vl53l8cx_result result;
     Py_BEGIN_ALLOW_THREADS
-        result = vl53l8cx_sensor_start(self->sensor, resolution, frequency,
-                                       external_sync, &generation);
+        result = vl53l8cx_sensor_start(self->sensor, &settings, &generation);
     Py_END_ALLOW_THREADS
     if (PyErr_CheckSignals() < 0) {
         if (result.code == VL53L8CX_OK) {
@@ -277,7 +300,7 @@ static PyObject *sensor_get_closed(PyObject *object, void *closure)
 }
 
 static PyMethodDef sensor_methods[] = {
-    {"start", sensor_start, METH_VARARGS, "Configure and start ranging."},
+    {"start", sensor_start, METH_O, "Configure and start ranging."},
     {"trigger", sensor_trigger, METH_NOARGS, "Pulse the configured SYNC line."},
     {"set_lp", sensor_set_lp, METH_O, "Set the state of the configured LP line."},
     {"set_i2c_address", sensor_set_i2c_address, METH_O,

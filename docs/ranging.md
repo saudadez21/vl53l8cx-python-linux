@@ -1,120 +1,132 @@
 # I2C and SPI ranging
 
-The [README ranging example](../README.md#read-a-distance-frame) shows how to
-open a session and read one frame over I2C or SPI.
-`VL53L8CX.probe()` accepts the same device path and bus settings for an identity
-check before opening a session.
-
 ## Start ranging
 
-### Open over I2C
+These examples use the [Cubie A7S device paths](hardware/cubie-a7s.md#enable-the-interface).
+Each opens the sensor, checks its ID, and reads one 4×4 frame (16 zones).
 
-I2C sessions use a `/dev/i2c-*` adapter and `I2C(address=...)`. The default
-7-bit address is `0x29`.
-[I2C setup](hardware.md#i2c) · [CLI example](../examples/range_i2c.py)
-
-### Open over SPI
-
-SPI sessions use a `/dev/spidev*` device and `SPI(speed_hz=...)`. The driver
-uses SPI mode 3 and defaults to 2 MHz.
-[SPI setup](hardware.md#spi) · [CLI example](../examples/range_spi.py)
-
-### Choose a resolution and rate
-
-`start(grid_size=4, frequency_hz=5)` uses the default settings on either bus.
-
-| Resolution | Zones | Supported frequency setting |
-| --- | --- | --- |
-| 4x4 | 16 | 1 to 60 Hz |
-| 8x8 | 64 | 1 to 15 Hz |
-
-Call `stop()` before changing settings or starting again. A `with` block
-closes the session on exit.
+| Interface                    | Read one frame                                |
+| ---------------------------- | --------------------------------------------- |
+| I2C (default address `0x29`) | `python examples/range_i2c.py /dev/i2c-7`     |
+| SPI (default clock 2 MHz)    | `python examples/range_spi.py /dev/spidev1.0` |
 
 ## Interpret a frame
 
-`read(timeout=1.0)` raises `TimeoutError` if no frame is ready before the
-one-second polling deadline. `try_read()` checks once and returns `None`
-if no frame is ready.
+Each output line describes one zone. In Python, use the same zone number
+to look up all three values on the frame returned by `sensor.read()`.
 
-Each result tuple has `grid_size ** 2` entries in ST zone order.
+| Example output | Python field             | Meaning                                        |
+| -------------- | ------------------------ | ---------------------------------------------- |
+| `zone  1`      | Index `1`                | The second zone, counting from zero            |
+| `251 mm`       | `frame.distance_mm[1]`   | Distance to the selected target in millimeters |
+| `status=  5`   | `frame.target_status[1]` | Whether the distance is reliable               |
+| `targets=1`    | `frame.target_count[1]`  | Number of targets detected in this zone        |
 
-| Field | Meaning |
-| --- | --- |
-| `distance_mm` | Signed distance in millimeters |
-| `target_status` | ST status code for the distance |
-| `target_count` | Number of targets detected in the zone |
+Each zone has one distance and status, even when it contains several
+targets. By default the sensor selects the strongest return. To select
+the nearest target, set [`target_order`](#ranging-configuration) to
+`TargetOrder.CLOSEST`.
 
-Distance and status describe the strongest return in each zone. Status `5`
-indicates a valid range, `6` means the wraparound check was unavailable,
-`9` means a valid range with a large pulse, and `255` means no target.
-[ST zone orientation and status codes](https://www.st.com/content/st_com/en/technical-documents/UM3109.html)
+| Status | How to use the result |
+| ------ | --------------------- |
+| `5`    | The distance is valid. |
+| `6`    | The sensor skipped its wraparound check. This is common on the first frame. Read another frame without restarting. |
+| `9`    | A large pulse may combine multiple targets. Treat the distance with less confidence. |
+| `13`   | The sensor detected a target but the data is inconsistent. Discard this distance. |
+| `255`  | No target. Ignore the distance, regardless of its value. |
 
-## Connect optional GPIO lines
+Also ignore any zone with `target_count` equal to zero. For the full list
+of statuses, see [ST UM3109, Table 4](https://www.st.com/content/st_com/en/technical-documents/UM3109.html).
 
-`open()` accepts optional GPIO lines through `pins=Pins(...)`. A
-`GPIOLine(chip, offset)` specifies a Linux GPIO device path and a line offset.
-GPIO access requires the Linux GPIO character device v2 interface. The session
-releases the configured lines on close.
-The commands use the [Cubie A7S pin assignments](hardware/cubie-a7s.md#auxiliary-gpio-on-the-30-pin-header).
+### Where is zone 0?
 
-### Wait for a frame with INT
+The driver keeps ST's zone numbering. To match
+[ST UM3109, Figure 3](https://www.st.com/content/st_com/en/technical-documents/UM3109.html),
+face the sensor with the receiver (RX) on the left and the emitter (TX)
+on the right. The lens flips both axes, so zone 0 covers the **top
+right of the scene** in this 4×4 map.
 
-With `Pins(interrupt=...)`, `read()` uses INT falling edges to wait for a
-frame on either bus.
-
-**I2C**
-
-```sh
-python examples/range_interrupt.py /dev/i2c-7 --bus i2c \
-    --gpio-chip /dev/gpiochip0 --gpio-offset 33 --grid-size 8
+```text
+ 3   2   1   0
+ 7   6   5   4
+11  10   9   8
+15  14  13  12
 ```
 
-**SPI**
+An 8×8 frame follows the same pattern with 64 zones. The map rotates
+with the sensor. Move an object across the field of view to check the
+orientation of your setup.
 
-```sh
-python examples/range_interrupt.py /dev/spidev1.0 --bus spi \
-    --gpio-chip /dev/gpiochip0 --gpio-offset 33 --grid-size 8
+## Read repeatedly
+
+With the default settings, open the sensor once and call `read()` for
+each new frame. The example prints one list per frame in zone order,
+with `None` for readings it skips. Press Ctrl+C to stop.
+
+```python
+from vl53l8cx import VL53L8CX
+
+try:
+    with VL53L8CX.open("/dev/i2c-7") as sensor:
+        sensor.start()
+        while True:
+            frame = sensor.read()
+            distances = [
+                mm if status == 5 else None
+                for mm, status in zip(frame.distance_mm, frame.target_status)
+            ]
+            print(distances)
+except KeyboardInterrupt:
+    pass
 ```
 
-### Trigger a frame with SYNC
+For SPI, import `SPI` too and use
+`VL53L8CX.open("/dev/spidev1.0", bus=SPI())`. The `with` block stops
+ranging and closes the device on exit.
 
-With `Pins(sync=...)`, call `start(external_sync=True)`, then `trigger()` for
-each frame. Read the frame before the next pulse and keep the trigger rate
-below `frequency_hz`. SYNC can be combined with INT on either bus.
+By default `read()` polls for one second before raising `TimeoutError`.
+A bus transfer already in progress can take longer. Use `read(timeout=2.0)`
+to allow more time, for example when sampling at 1 Hz. To check once, use
+`try_read()`. It returns `None` if no frame is ready.
 
-**I2C**
+## Ranging configuration
 
-```sh
-python examples/range_sync.py /dev/i2c-7 --bus i2c \
-    --gpio-chip /dev/gpiochip0 --gpio-offset 37
-```
-
-**SPI**
-
-```sh
-python examples/range_sync.py /dev/spidev1.0 --bus spi \
-    --gpio-chip /dev/gpiochip0 --gpio-offset 37
-```
-
-### Gate I2C or change the address
-
-`Pins(lp=...)` is for I2C. While ranging is stopped, `set_lp(False)` disables
-communication and `set_lp(True)` restores it.
-
-With ranging stopped and LP enabled, `set_i2c_address()` assigns an unused
-7-bit address. On a shared bus, only the intended sensor should respond at the
-old address. Use the new address when reopening. A power cycle restores `0x29`.
+For more detail, use an 8×8 grid. For higher frame rates, use 4×4.
+This example requests 64 zones at 10 Hz over I2C.
 
 ```sh
-python examples/control_lp.py /dev/i2c-7 \
-    --gpio-chip /dev/gpiochip0 --gpio-offset 312
+python examples/range_i2c.py /dev/i2c-7 --grid-size 8 --frequency-hz 10
 ```
 
-The address-change example requires `0x2a` to be free. It verifies the
-temporary address and restores the original address.
+Both scripts accept `--mode` and `--integration-time-ms`. Run either with
+`--help` to see the options. In Python, pass a `RangingConfig` to
+[`sensor.start()`](../README.md#read-a-distance-frame). Call `stop()`
+before starting again with different settings.
 
-```sh
-python examples/control_lp.py /dev/i2c-7 \
-    --gpio-chip /dev/gpiochip0 --gpio-offset 312 --test-address 0x2a
+```python
+from vl53l8cx import SPI, VL53L8CX, RangingConfig, RangingMode, TargetOrder
+
+config = RangingConfig(
+    grid_size=8,
+    frequency_hz=10,
+    mode=RangingMode.CONTINUOUS,
+    target_order=TargetOrder.CLOSEST,
+)
+with VL53L8CX.open("/dev/spidev1.0", bus=SPI()) as sensor:
+    sensor.start(config)
+    frame = sensor.read()
 ```
+
+| Setting               | Default                  | Options and limits |
+| --------------------- | ------------------------ | ------------------ |
+| `grid_size`           | `4`                      | `4` or `8` zones per side |
+| `frequency_hz`        | `5`                      | 1 to 60 Hz for 4×4, 1 to 15 Hz for 8×8 |
+| `mode`                | `RangingMode.AUTONOMOUS` | `RangingMode.CONTINUOUS` keeps the emitter on throughout ranging |
+| `integration_time_ms` | `None`                   | Autonomous only, 2 to 1000 ms per window. `None` uses 10 ms |
+| `target_order`        | `TargetOrder.STRONGEST`  | `TargetOrder.CLOSEST` selects the nearest target in each zone |
+| `sharpener_percent`   | `None`                   | Glare suppression from 0 to 99 percent. `None` uses the firmware default |
+| `external_sync`       | `False`                  | `True` requires autonomous mode and a [SYNC GPIO](gpio.md#trigger-a-frame-with-sync) |
+
+Autonomous mode uses one integration window per 4×4 frame and four per 8×8
+frame. If integration and processing exceed the requested frame period, the
+sensor lowers the frame rate.
