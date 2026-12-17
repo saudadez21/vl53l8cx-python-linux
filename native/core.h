@@ -28,6 +28,18 @@ typedef struct {
     vl53l8cx_gpio_line lp;
 } vl53l8cx_pins;
 
+typedef struct {
+    uint32_t grid_size;
+    uint32_t frequency_hz;
+    uint32_t mode;
+    uint32_t integration_time_ms;
+    uint32_t target_order;
+    uint32_t sharpener_percent;
+    bool external_sync;
+    bool has_integration_time;
+    bool has_sharpener;
+} vl53l8cx_ranging_config;
+
 typedef enum {
     VL53L8CX_OK,
     VL53L8CX_NOT_READY,
@@ -63,8 +75,8 @@ vl53l8cx_result vl53l8cx_sensor_probe(const vl53l8cx_endpoint *endpoint,
 vl53l8cx_result vl53l8cx_sensor_open(const vl53l8cx_endpoint *endpoint,
                                      const vl53l8cx_pins *pins,
                                      vl53l8cx_sensor **sensor);
-vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor, unsigned int resolution,
-                                      unsigned int frequency_hz, bool external_sync,
+vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor,
+                                      const vl53l8cx_ranging_config *settings,
                                       uint64_t *generation);
 vl53l8cx_result vl53l8cx_sensor_trigger(vl53l8cx_sensor *sensor);
 vl53l8cx_result vl53l8cx_sensor_set_lp(vl53l8cx_sensor *sensor, bool enabled);

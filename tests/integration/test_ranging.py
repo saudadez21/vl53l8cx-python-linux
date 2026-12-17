@@ -5,8 +5,8 @@ import signal
 import subprocess
 import sysconfig
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
-from dataclasses import FrozenInstanceError
+from contextlib import closing, contextmanager, suppress
+from dataclasses import FrozenInstanceError, asdict
 from gc import collect
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
@@ -14,12 +14,22 @@ from select import select
 from struct import pack
 from threading import Thread
 from time import monotonic
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from weakref import ref
 
 import pytest
 
-from vl53l8cx import I2C, SPI, VL53L8CX, RangingFrame
+from vl53l8cx import (
+    I2C,
+    SPI,
+    VL53L8CX,
+    GPIOLine,
+    Pins,
+    RangingConfig,
+    RangingFrame,
+    RangingMode,
+    TargetOrder,
+)
 from vl53l8cx import sensor as sensor_module
 
 
@@ -34,7 +44,16 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
         "vl53l8cx_spi_open",
         "vl53l8cx_init",
         "vl53l8cx_set_resolution",
+        "vl53l8cx_set_ranging_mode",
         "vl53l8cx_set_ranging_frequency_hz",
+        "vl53l8cx_set_integration_time_ms",
+        "vl53l8cx_set_target_order",
+        "vl53l8cx_set_sharpener_percent",
+        "vl53l8cx_dci_replace_data",
+        "vl53l8cx_gpio_request",
+        "vl53l8cx_gpio_set",
+        "vl53l8cx_gpio_pulse",
+        "vl53l8cx_set_external_sync_pin_enable",
         "vl53l8cx_start_ranging",
         "nanosleep",
     ]
@@ -81,12 +100,12 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
 @pytest.fixture(params=[I2C(), SPI()], ids=["i2c", "spi"])
 def open_sensor(
     request: pytest.FixtureRequest, native: ModuleType, monkeypatch: pytest.MonkeyPatch
-) -> Callable[[str], VL53L8CX]:
+) -> Callable[..., VL53L8CX]:
     monkeypatch.setattr(sensor_module, "_native", native)
     bus = request.param
 
-    def open_device(device: str) -> VL53L8CX:
-        return VL53L8CX.open(device, bus=bus)
+    def open_device(device: str, *, pins: Pins | None = None) -> VL53L8CX:
+        return VL53L8CX.open(device, bus=bus, pins=pins)
 
     return open_device
 
@@ -150,7 +169,7 @@ def test_ranging_decodes_wire_frame_and_closes_device(
     before = set(fd_directory.iterdir())
 
     with open_sensor(device) as sensor:
-        sensor.start(grid_size=grid_size)
+        sensor.start(RangingConfig(grid_size=grid_size))
         frame = sensor.read(timeout=0)
         _assert_frame(frame, grid_size)
         with pytest.raises(FrozenInstanceError):
@@ -201,7 +220,7 @@ def test_optional_gpio_controls_require_configured_lines(
 ) -> None:
     with open_sensor("not-ready") as sensor:
         with pytest.raises(ValueError, match="requires a SYNC GPIO"):
-            sensor.start(external_sync=True)
+            sensor.start(RangingConfig(external_sync=True))
         with pytest.raises(RuntimeError, match="LP GPIO is not configured"):
             sensor.set_lp(False)
         with pytest.raises(ValueError, match="I2C address"):
@@ -221,15 +240,145 @@ def test_invalid_timeout(
             sensor.read(timeout=timeout)
 
 
-@pytest.mark.parametrize(("grid_size", "hz"), [(16, 5), (4, 0), (4, 61), (8, 16)])
+@pytest.mark.parametrize(
+    "options",
+    [
+        pytest.param({"grid_size": 16}, id="resolution"),
+        pytest.param({"frequency_hz": 0}, id="zero-frequency"),
+        pytest.param({"frequency_hz": 61}, id="4x4-frequency"),
+        pytest.param({"grid_size": 8, "frequency_hz": 16}, id="8x8-frequency"),
+        pytest.param({"integration_time_ms": 1}, id="short-integration"),
+        pytest.param({"integration_time_ms": 1001}, id="long-integration"),
+        pytest.param({"sharpener_percent": -1}, id="negative-sharpener"),
+        pytest.param({"sharpener_percent": 100}, id="high-sharpener"),
+        pytest.param(
+            {"mode": RangingMode.CONTINUOUS, "integration_time_ms": 15},
+            id="continuous-integration",
+        ),
+        pytest.param(
+            {"mode": RangingMode.CONTINUOUS, "external_sync": True},
+            id="continuous-sync",
+        ),
+    ],
+)
 def test_invalid_start_settings(
-    open_sensor: Callable[[str], VL53L8CX], grid_size: int, hz: int
+    open_sensor: Callable[..., VL53L8CX], tmp_path: Path, options: dict[str, object]
 ) -> None:
-    with open_sensor("not-ready") as sensor:
+    path = tmp_path / "calls"
+    pins = Pins(sync=GPIOLine("mock-sync", 0))
+    with (
+        path.open("w") as calls,
+        open_sensor(f"config-log:{calls.fileno()}:0", pins=pins) as sensor,
+    ):
         with pytest.raises(ValueError):
-            sensor.start(grid_size=grid_size, frequency_hz=hz)
+            sensor.start(RangingConfig(**options))
+        assert path.read_text() == ""
         sensor.start()
         sensor.stop()
+
+
+def test_external_sync_requires_bool(open_sensor: Callable[[str], VL53L8CX]) -> None:
+    with (
+        open_sensor("not-ready") as sensor,
+        pytest.raises(TypeError, match="external_sync must be a bool"),
+    ):
+        sensor.start(RangingConfig(external_sync=1))
+
+
+@pytest.mark.parametrize("field", ["mode", "target_order"])
+@pytest.mark.parametrize("value", [257, (1 << 80) + 1])
+def test_native_rejects_truncated_enum_values(
+    native: ModuleType, field: str, value: int
+) -> None:
+    # Bypass the public enum checks. Both ULD fields accept the low byte 1.
+    config = SimpleNamespace(**asdict(RangingConfig()))
+    setattr(config, field, value)
+    with (
+        closing(native.open("not-ready", "i2c", 0x29)) as session,
+        pytest.raises(ValueError, match=field.replace("_", " ")),
+    ):
+        session.start(config)
+
+
+def test_applies_ranging_config_and_restores_defaults(
+    open_sensor: Callable[..., VL53L8CX], tmp_path: Path
+) -> None:
+    path = tmp_path / "calls"
+    pins = Pins(sync=GPIOLine("mock-sync", 0))
+    with (
+        path.open("w") as calls,
+        open_sensor(f"config-log:{calls.fileno()}:0", pins=pins) as sensor,
+    ):
+        sensor.start(
+            RangingConfig(
+                grid_size=8,
+                frequency_hz=10,
+                integration_time_ms=15,
+                external_sync=True,
+                target_order=TargetOrder.CLOSEST,
+                sharpener_percent=30,
+            )
+        )
+        sensor.stop()
+        sensor.start(RangingConfig(mode=RangingMode.CONTINUOUS, sharpener_percent=0))
+        sensor.stop()
+        sensor.start()
+
+    assert path.read_text().splitlines() == [
+        "resolution 64",
+        "mode 3",
+        "frequency 10",
+        "integration 15",
+        "target-order 1",
+        "sharpener-percent 30",
+        "gpio-state 0",
+        "external-sync 1",
+        "start 0",
+        "gpio-pulse 0",
+        "resolution 16",
+        "mode 1",
+        "frequency 5",
+        "target-order 2",
+        "sharpener-percent 0",
+        "gpio-state 0",
+        "external-sync 0",
+        "start 0",
+        "resolution 16",
+        "mode 3",
+        "frequency 5",
+        "integration 10",
+        "target-order 2",
+        "factory-sharpener 3",
+        "gpio-state 0",
+        "external-sync 0",
+        "start 0",
+    ]
+
+
+def test_failed_setting_allows_retry_on_same_session(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
+) -> None:
+    path = tmp_path / "calls"
+    config = RangingConfig(grid_size=8, frequency_hz=10, integration_time_ms=15)
+    before_failure = ["resolution 64", "mode 3", "frequency 10", "integration 15"]
+    with (
+        path.open("w") as calls,
+        open_sensor(f"config-log:{calls.fileno()}:1") as sensor,
+    ):
+        with pytest.raises(OSError) as failure:
+            sensor.start(config)
+        assert failure.value.errno == errno.EREMOTEIO
+        assert path.read_text().splitlines() == before_failure
+        sensor.start(config)
+        sensor.stop()
+
+    assert path.read_text().splitlines() == [
+        *before_failure,
+        *before_failure,
+        "target-order 2",
+        "factory-sharpener 3",
+        "start 0",
+    ]
 
 
 def test_closed_session_is_terminal(open_sensor: Callable[[str], VL53L8CX]) -> None:
@@ -494,7 +643,7 @@ def test_read_does_not_cross_into_a_restarted_session(
 
         def restart_sensor(_signal: int, _frame: object) -> None:
             sensor.stop()
-            sensor.start(grid_size=8)
+            sensor.start(RangingConfig(grid_size=8))
 
         previous = signal.signal(signal.SIGINT, restart_sensor)
         try:

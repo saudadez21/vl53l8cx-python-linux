@@ -8,7 +8,7 @@ from types import FrameType
 
 import pytest
 
-from vl53l8cx import I2C, SPI, VL53L8CX, GPIOLine, Pins
+from vl53l8cx import I2C, SPI, VL53L8CX, GPIOLine, Pins, RangingConfig, RangingMode
 
 pytestmark = pytest.mark.hardware
 
@@ -44,11 +44,11 @@ def sync() -> GPIOLine:
 
 
 @pytest.fixture(scope="module")
-def i2c_lp() -> tuple[str, I2C, GPIOLine]:
+def i2c_connection() -> tuple[str, I2C]:
     device = os.environ.get("VL53L8CX_I2C_DEVICE")
     if not device:
         pytest.skip("set VL53L8CX_I2C_DEVICE to the connected sensor's adapter")
-    return device, I2C(), optional_line("LP")
+    return device, I2C()
 
 
 def test_probe_detects_connected_sensor(connection: tuple[str, I2C | SPI]) -> None:
@@ -67,7 +67,7 @@ def test_switch_grid_and_reopen(connection: tuple[str, I2C | SPI]) -> None:
 
     with VL53L8CX.open(device, bus=bus) as sensor:
         for grid_size in (4, 8):
-            sensor.start(grid_size=grid_size, frequency_hz=5)
+            sensor.start(RangingConfig(grid_size=grid_size))
             for _ in range(3):
                 frame = sensor.read(timeout=2.0)
                 assert frame.grid_size == grid_size
@@ -144,7 +144,7 @@ def test_ranging_with_interrupt(
 
     for grid_size in (4, 8):
         with VL53L8CX.open(device, bus=bus, pins=pins) as sensor:
-            sensor.start(grid_size=grid_size)
+            sensor.start(RangingConfig(grid_size=grid_size))
             for _ in range(3):
                 assert sensor.read(timeout=2.0).grid_size == grid_size
         assert set(os.listdir("/proc/self/fd")) == before
@@ -155,14 +155,15 @@ def test_close_and_reopen_while_waiting_for_interrupt(
 ) -> None:
     device, bus = connection
     pins = Pins(interrupt=interrupt, sync=sync)
+    config = RangingConfig(external_sync=True)
 
     with VL53L8CX.open(device, bus=bus, pins=pins) as sensor:
-        sensor.start(external_sync=True)
+        sensor.start(config)
 
         def close_and_reopen(_signum: int, _frame: FrameType | None) -> None:
             sensor.close()
             with VL53L8CX.open(device, bus=bus, pins=pins) as reopened:
-                reopened.start(external_sync=True)
+                reopened.start(config)
                 reopened.trigger()
                 assert reopened.read(timeout=2.0).grid_size == 4
 
@@ -185,7 +186,13 @@ def test_external_sync_pulses_and_restart(
 
     with VL53L8CX.open(device, bus=bus, pins=Pins(sync=sync)) as sensor:
         for grid_size in (4, 8):
-            sensor.start(grid_size=grid_size, external_sync=True)
+            sensor.start(
+                RangingConfig(
+                    grid_size=grid_size,
+                    integration_time_ms=15,
+                    external_sync=True,
+                )
+            )
             # Wait longer than the 5 Hz period to distinguish SYNC from free-running.
             with pytest.raises(TimeoutError):
                 sensor.read(timeout=0.4)
@@ -196,22 +203,33 @@ def test_external_sync_pulses_and_restart(
                     sensor.read(timeout=0.4)
             sensor.stop()
 
-        sensor.start()
-        assert sensor.read(timeout=2.0).grid_size == 4
+        sensor.start(RangingConfig(mode=RangingMode.CONTINUOUS))
+        for _ in range(2):
+            assert sensor.read(timeout=2.0).grid_size == 4
         sensor.stop()
-        sensor.start(external_sync=True)
-        sensor.trigger()
-        sensor.stop()
-        sensor.start(external_sync=True)
+
+        config = RangingConfig(external_sync=True)
+        sensor.start(config)
         with pytest.raises(TimeoutError):
             sensor.read(timeout=0.4)
+        sensor.trigger()
+        assert sensor.read(timeout=2.0).grid_size == 4
+        sensor.trigger()
+        sensor.stop()
+        sensor.start(config)
+        with pytest.raises(TimeoutError):
+            sensor.read(timeout=0.4)
+        sensor.stop()
+        sensor.start()
+        assert sensor.read(timeout=2.0).grid_size == 4
 
     assert set(os.listdir("/proc/self/fd")) == before
 
 
-def test_lp_gates_i2c(i2c_lp: tuple[str, I2C, GPIOLine]) -> None:
-    device, bus, lp = i2c_lp
-    with VL53L8CX.open(device, bus=bus, pins=Pins(lp=lp)) as sensor:
+def test_lp_gates_i2c(i2c_connection: tuple[str, I2C]) -> None:
+    device, bus = i2c_connection
+    pins = Pins(lp=optional_line("LP"))
+    with VL53L8CX.open(device, bus=bus, pins=pins) as sensor:
         try:
             sensor.set_lp(False)
             with pytest.raises(OSError, match="detect VL53L8CX"):
@@ -239,18 +257,18 @@ def temporary_i2c_address(
 
 @pytest.fixture(scope="module")
 def i2c_address_roundtrip(
-    i2c_lp: tuple[str, I2C, GPIOLine],
+    i2c_connection: tuple[str, I2C],
 ) -> tuple[int, Exception | None]:
     alternate = os.environ.get("VL53L8CX_TEST_I2C_ADDRESS")
     if not alternate:
         pytest.skip("set VL53L8CX_TEST_I2C_ADDRESS to an unused 7-bit address")
-    device, bus, lp = i2c_lp
+    device, bus = i2c_connection
     address = int(alternate, 0)
     assert 0x08 <= address <= 0x77 and address != bus.address
 
     try:
         with (
-            VL53L8CX.open(device, bus=bus, pins=Pins(lp=lp)) as sensor,
+            VL53L8CX.open(device, bus=bus) as sensor,
             temporary_i2c_address(sensor, address, bus.address),
         ):
             assert VL53L8CX.probe(device, bus=I2C(address)) is True
@@ -269,15 +287,15 @@ def test_change_and_restore_i2c_address(
 
 
 def test_range_after_i2c_address_change(
-    i2c_lp: tuple[str, I2C, GPIOLine],
+    i2c_connection: tuple[str, I2C],
     i2c_address_roundtrip: tuple[int, Exception | None],
 ) -> None:
     address, failure = i2c_address_roundtrip
     if failure is not None:
         pytest.skip(f"I2C address round trip failed: {failure}")
 
-    device, bus, lp = i2c_lp
-    with VL53L8CX.open(device, bus=bus, pins=Pins(lp=lp)) as sensor:
+    device, bus = i2c_connection
+    with VL53L8CX.open(device, bus=bus) as sensor:
         with temporary_i2c_address(sensor, address, bus.address):
             try:
                 sensor.start()
