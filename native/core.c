@@ -14,6 +14,7 @@
 typedef enum {
     SENSOR_CLOSED,
     SENSOR_IDLE,
+    SENSOR_SLEEPING,
     SENSOR_RANGING,
     SENSOR_NEEDS_STOP,
 } sensor_state;
@@ -201,6 +202,16 @@ vl53l8cx_result vl53l8cx_sensor_open(const vl53l8cx_endpoint *endpoint,
     return result;
 }
 
+static vl53l8cx_result uld_poll_result(const VL53L8CX_Configuration *config,
+                                       const char *operation, uint8_t status)
+{
+    vl53l8cx_result result = uld_result(config, operation, status);
+    if (result.error == 0 && status == VL53L8CX_STATUS_TIMEOUT_ERROR) {
+        result.error = ETIMEDOUT;
+    }
+    return result;
+}
+
 /* The caller holds the mutex, or has exclusive ownership during teardown. */
 static vl53l8cx_result stop_locked(vl53l8cx_sensor *sensor)
 {
@@ -210,10 +221,7 @@ static vl53l8cx_result stop_locked(vl53l8cx_sensor *sensor)
 
     sensor->config.platform.io_error = 0;
     uint8_t status = vl53l8cx_stop_ranging(&sensor->config);
-    vl53l8cx_result result = uld_result(&sensor->config, "stop ranging", status);
-    if (result.error == 0 && status == VL53L8CX_STATUS_TIMEOUT_ERROR) {
-        result.error = ETIMEDOUT;
-    }
+    vl53l8cx_result result = uld_poll_result(&sensor->config, "stop ranging", status);
     sensor->state = result.code == VL53L8CX_OK ? SENSOR_IDLE : SENSOR_NEEDS_STOP;
     return result;
 }
@@ -357,6 +365,9 @@ static vl53l8cx_result start_locked(vl53l8cx_sensor *sensor,
     if (sensor->state == SENSOR_CLOSED) {
         return invalid_state("sensor is closed");
     }
+    if (sensor->state == SENSOR_SLEEPING) {
+        return invalid_state("wake the sensor before starting ranging");
+    }
     if (sensor->state != SENSOR_IDLE) {
         return invalid_state("stop the current ranging session first");
     }
@@ -427,10 +438,49 @@ vl53l8cx_result vl53l8cx_sensor_trigger(vl53l8cx_sensor *sensor)
     return result;
 }
 
+static vl53l8cx_result set_sleep_locked(vl53l8cx_sensor *sensor, bool sleeping)
+{
+    if (sensor->state == SENSOR_CLOSED) {
+        return invalid_state("sensor is closed");
+    }
+    if (sensor->state != SENSOR_IDLE && sensor->state != SENSOR_SLEEPING) {
+        return invalid_state("stop ranging before changing power mode");
+    }
+    if (!sensor->lp_enabled) {
+        return invalid_state("enable I2C through LP before changing power mode");
+    }
+
+    sensor_state next = sleeping ? SENSOR_SLEEPING : SENSOR_IDLE;
+    if (sensor->state == next) {
+        return (vl53l8cx_result){0};
+    }
+
+    sensor->config.platform.io_error = 0;
+    uint8_t mode = sleeping ? VL53L8CX_POWER_MODE_SLEEP : VL53L8CX_POWER_MODE_WAKEUP;
+    uint8_t status = vl53l8cx_set_power_mode(&sensor->config, mode);
+    vl53l8cx_result result =
+        uld_poll_result(&sensor->config, sleeping ? "sleep" : "wake", status);
+    if (result.code == VL53L8CX_OK) {
+        sensor->state = next;
+    } else {
+        /* The power register may have changed even if the acknowledgement failed. */
+        (void)close_locked(sensor);
+    }
+    return result;
+}
+
+vl53l8cx_result vl53l8cx_sensor_set_sleep(vl53l8cx_sensor *sensor, bool sleeping)
+{
+    pthread_mutex_lock(&sensor->mutex);
+    vl53l8cx_result result = set_sleep_locked(sensor, sleeping);
+    pthread_mutex_unlock(&sensor->mutex);
+    return result;
+}
+
 static vl53l8cx_result set_lp_locked(vl53l8cx_sensor *sensor, bool enabled)
 {
     if (sensor->state != SENSOR_IDLE) {
-        return invalid_state("LP control requires an open, stopped sensor");
+        return invalid_state("LP control requires an awake, stopped sensor");
     }
     if (sensor->lp_fd < 0) {
         return invalid_state("LP GPIO is not configured");
@@ -458,7 +508,7 @@ static vl53l8cx_result set_i2c_address_locked(vl53l8cx_sensor *sensor, uint8_t a
     }
     if (sensor->state != SENSOR_IDLE || !sensor->lp_enabled) {
         return invalid_state(
-            "changing an address requires an open, stopped I2C sensor");
+            "changing an address requires an awake, stopped I2C sensor with LP high");
     }
     uint16_t address = (uint16_t)address7 << 1;
     if (address == sensor->config.platform.address) {

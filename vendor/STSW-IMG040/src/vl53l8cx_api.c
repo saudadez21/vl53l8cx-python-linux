@@ -428,8 +428,16 @@ uint8_t vl53l8cx_get_power_mode(
 {
 	uint8_t tmp, status = VL53L8CX_STATUS_OK;
 
-	status |= VL53L8CX_WrByte(&(p_dev->platform), 0x7FFF, 0x00);
-	status |= VL53L8CX_RdByte(&(p_dev->platform), 0x009, &tmp);
+	status = VL53L8CX_WrByte(&(p_dev->platform), 0x7FFF, 0x00);
+	if(status != VL53L8CX_STATUS_OK)
+	{
+		goto exit;
+	}
+	status = VL53L8CX_RdByte(&(p_dev->platform), 0x009, &tmp);
+	if(status != VL53L8CX_STATUS_OK)
+	{
+		goto exit;
+	}
 
 	switch(tmp)
 	{
@@ -453,7 +461,7 @@ uint8_t vl53l8cx_get_power_mode(
 			status = VL53L8CX_STATUS_ERROR;
 			break;
 	}
-
+exit:
 	status |= VL53L8CX_WrByte(&(p_dev->platform), 0x7FFF, 0x02);
 
 	return status;
@@ -465,48 +473,68 @@ uint8_t vl53l8cx_set_power_mode(
 {
 	uint8_t current_power_mode, stored_mode, status = VL53L8CX_STATUS_OK;
 
-	status |= vl53l8cx_get_power_mode(p_dev, &current_power_mode);
-	if(power_mode != current_power_mode)
+	status = vl53l8cx_get_power_mode(p_dev, &current_power_mode);
+	if((status != VL53L8CX_STATUS_OK) || (power_mode == current_power_mode))
 	{
+		return status;
+	}
+
+	status = VL53L8CX_WrByte(&(p_dev->platform), 0x7FFF, 0x00);
+	if(status != VL53L8CX_STATUS_OK)
+	{
+		goto exit;
+	}
+
 	switch(power_mode)
 	{
 		case VL53L8CX_POWER_MODE_WAKEUP:
-			status |= VL53L8CX_WrByte(&(p_dev->platform), 0x7FFF, 0x00);
-			status |= VL53L8CX_WrByte(&(p_dev->platform), 0x09, 0x04);
-			status |= VL53L8CX_RdByte(&(p_dev->platform), 0x000F, &stored_mode);
-			if(stored_mode == 0x43) /* Only for deep sleep mode */
+			status = VL53L8CX_WrByte(&(p_dev->platform), 0x09, 0x04);
+			if(status != VL53L8CX_STATUS_OK)
 			{
-				status |= VL53L8CX_WrByte(&(p_dev->platform), 0x000F, 0x40);
+				break;
 			}
-			status |= _vl53l8cx_poll_for_answer(
-						p_dev, 1, 0, 0x06, 0x01, 1);
+			status = VL53L8CX_RdByte(&(p_dev->platform), 0x000F, &stored_mode);
+			if(status != VL53L8CX_STATUS_OK)
+			{
+				break;
+			}
 			if(stored_mode == 0x43) /* Only for deep sleep mode */
 			{
-				status |= vl53l8cx_init(p_dev);
+				status = VL53L8CX_WrByte(&(p_dev->platform), 0x000F, 0x40);
+				if(status != VL53L8CX_STATUS_OK)
+				{
+					break;
+				}
+			}
+			status = _vl53l8cx_poll_for_answer(
+						p_dev, 1, 0, 0x06, 0x01, 1);
+			if((status == VL53L8CX_STATUS_OK) && (stored_mode == 0x43))
+			{
+				status = vl53l8cx_init(p_dev);
 			}
 			break;
 
 		case VL53L8CX_POWER_MODE_SLEEP:
-			status |= VL53L8CX_WrByte(&(p_dev->platform), 0x7FFF, 0x00);
-			status |= VL53L8CX_WrByte(&(p_dev->platform), 0x09, 0x02);
-			status |= _vl53l8cx_poll_for_answer(
-						p_dev, 1, 0, 0x06, 0x01, 0);
-			break;
-
 		case VL53L8CX_POWER_MODE_DEEP_SLEEP:
-			status |= VL53L8CX_WrByte(&(p_dev->platform), 0x7FFF, 0x00);
-			status |= VL53L8CX_WrByte(&(p_dev->platform), 0x09, 0x02);
-			status |= _vl53l8cx_poll_for_answer(
-					p_dev, 1, 0, 0x06, 0x01, 0);
-			status |= VL53L8CX_WrByte(&(p_dev->platform), 0x000F, 0x43);
+			status = VL53L8CX_WrByte(&(p_dev->platform), 0x09, 0x02);
+			if(status != VL53L8CX_STATUS_OK)
+			{
+				break;
+			}
+			status = _vl53l8cx_poll_for_answer(
+						p_dev, 1, 0, 0x06, 0x01, 0);
+			if((status == VL53L8CX_STATUS_OK) && (power_mode == VL53L8CX_POWER_MODE_DEEP_SLEEP))
+			{
+				status = VL53L8CX_WrByte(&(p_dev->platform), 0x000F, 0x43);
+			}
 			break;
 
 		default:
 			status = VL53L8CX_STATUS_ERROR;
 			break;
-		}
-		status |= VL53L8CX_WrByte(&(p_dev->platform), 0x7FFF, 0x02);
 	}
+exit:
+	status |= VL53L8CX_WrByte(&(p_dev->platform), 0x7FFF, 0x02);
 
 	return status;
 }

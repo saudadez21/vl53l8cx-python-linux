@@ -165,6 +165,32 @@ def test_select_outputs_and_restore_defaults(
         assert frame.ambient_per_spad_kcps is None
 
 
+def test_sleep_wake_and_reopen(connection: tuple[str, I2C | SPI]) -> None:
+    device, bus = connection
+    before = set(os.listdir("/proc/self/fd"))
+    with VL53L8CX.open(device, bus=bus, target_slots=4) as sensor:
+        sensor.start()
+        assert sensor.read(timeout=2.0).grid_size == 4
+        sensor.stop()
+
+        sensor.sleep()
+        with pytest.raises(RuntimeError):
+            sensor.start()
+        sensor.wake()
+        sensor.start(RangingConfig(grid_size=8, outputs=Output.ALL))
+        sensor.read(timeout=2.0)
+        _check_all_outputs(sensor.read(timeout=2.0), 8, 4)
+        sensor.stop()
+        sensor.sleep()
+
+    assert sensor.closed
+    assert set(os.listdir("/proc/self/fd")) == before
+    with VL53L8CX.open(device, bus=bus) as reopened:
+        reopened.start()
+        frame = reopened.read(timeout=2.0)
+        assert frame.grid_size == 4 and frame.target_slots == 1
+
+
 def test_interrupt_line_emits_falling_edge(
     connection: tuple[str, I2C | SPI], interrupt: GPIOLine
 ) -> None:
@@ -363,9 +389,11 @@ def test_change_and_restore_i2c_address(
         raise failure
 
 
+@pytest.mark.parametrize("sleep_first", [False, True], ids=["awake", "sleep-wake"])
 def test_range_after_i2c_address_change(
     i2c_connection: tuple[str, I2C],
     i2c_address_roundtrip: tuple[int, Exception | None],
+    sleep_first: bool,
 ) -> None:
     address, failure = i2c_address_roundtrip
     if failure is not None:
@@ -374,6 +402,9 @@ def test_range_after_i2c_address_change(
     device, bus = i2c_connection
     with VL53L8CX.open(device, bus=bus) as sensor:
         with temporary_i2c_address(sensor, address, bus.address):
+            if sleep_first:
+                sensor.sleep()
+                sensor.wake()
             try:
                 sensor.start()
                 for _ in range(3):

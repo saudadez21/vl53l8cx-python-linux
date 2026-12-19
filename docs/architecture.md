@@ -34,14 +34,20 @@ The ULD configures [target slots per zone](ranging.md#multiple-targets-per-zone)
 during initialization. The firmware uses separate block IDs for single-target
 and multi-target results. The slot count persists across `stop()` and `start()`.
 
+The session holds its bus descriptor and GPIO lines during sleep. A failed
+transition leaves the power state uncertain, so the session releases those
+resources and reports the original error.
+
 The extension copies `RangingConfig` into a C struct before releasing the GIL.
 The session validates values before narrowing them to ULD argument widths.
-Each `start()` applies all settings, including defaults, under the session mutex.
+Each `start()` applies all settings, including defaults.
 
-The same mutex protects the readiness check and frame read. Between checks,
-readers wait outside the mutex for a timer or INT falling edge. A monotonic
-deadline bounds polling. A session generation counter prevents a pending read
-from consuming a frame after a restart.
+The session mutex serializes [sleep and wake](ranging.md#sleep-and-wake)
+with ranging and GPIO operations. It protects the readiness check and
+frame read as a single operation. Between checks, readers wait outside the
+mutex for a timer or INT falling edge. A monotonic deadline bounds polling.
+A session generation counter prevents a pending read from consuming a frame
+after a restart.
 
 On each `start()`, the ULD configures the sensor's output blocks and
 verifies the frame length reported by the firmware. Configuration and

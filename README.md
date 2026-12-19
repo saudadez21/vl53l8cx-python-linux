@@ -109,6 +109,7 @@ and closes the device.
 - [Zone map, status codes, repeated reads, and settings](docs/ranging.md)
 - [Read up to four targets per zone](docs/ranging.md#multiple-targets-per-zone)
 - [Select output fields](docs/ranging.md#select-output-fields)
+- [Sleep and wake between measurements](docs/ranging.md#sleep-and-wake)
 - [Troubleshooting](docs/hardware.md#troubleshooting)
 - [Changing the I2C address](docs/hardware.md#change-the-i2c-address)
 - [Optional GPIO lines for interrupts, triggers, and LP control](docs/gpio.md)

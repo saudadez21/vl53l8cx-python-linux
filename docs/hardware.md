@@ -104,7 +104,8 @@ address. Use `--address` if the current address differs from `0x29`.
 python examples/change_i2c_address.py /dev/i2c-7 --test-address 0x2a
 ```
 
-To keep using `0x2a`, call `set_i2c_address()` while ranging is stopped.
+To keep using `0x2a`, call `set_i2c_address()` with the sensor awake and
+ranging stopped.
 
 ```python
 from vl53l8cx import I2C, VL53L8CX

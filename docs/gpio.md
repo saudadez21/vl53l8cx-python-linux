@@ -57,8 +57,9 @@ python examples/range_sync.py /dev/spidev1.0 --bus spi --gpio-chip /dev/gpiochip
 
 ## Control I2C with LP
 
-With ranging stopped and `Pins(lp=...)` configured, `set_lp(False)` disables
-I2C communication and `set_lp(True)` restores it. The
+With the sensor awake, ranging stopped, and `Pins(lp=...)` configured,
+`set_lp(False)` disables I2C communication and `set_lp(True)` restores it.
+Keep LP high for [sleep and wake](ranging.md#sleep-and-wake). The
 [LP example](../examples/control_lp.py) checks that ranging resumes after
 LP goes high.
 
