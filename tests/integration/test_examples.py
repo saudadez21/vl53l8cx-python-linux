@@ -5,7 +5,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from vl53l8cx import I2C, SPI, Output, RangingConfig, TargetOrder
+from vl53l8cx import I2C, SPI, MotionConfig, Output, RangingConfig, TargetOrder
 from vl53l8cx import sensor as sensor_module
 
 
@@ -109,6 +109,59 @@ def test_selected_outputs(
     assert lines[-1] == (
         "zone 63:  163 mm  status=  5  targets=1  signal=42 kcps/SPAD  sigma=7 mm"
     )
+
+
+@pytest.mark.parametrize(
+    ("bus", "args", "option", "grid_size", "motion"),
+    [
+        ("i2c", ("--address", "0x2a"), 0x2A, 4, None),
+        (
+            "spi",
+            ("--speed-hz", "1000000", "--window-mm", "600", "1800"),
+            1_000_000,
+            8,
+            MotionConfig(min_distance_mm=600, max_distance_mm=1800),
+        ),
+    ],
+)
+def test_motion_groups(
+    backend: Mock,
+    capsys: pytest.CaptureFixture[str],
+    bus: str,
+    args: tuple[str, ...],
+    option: int,
+    grid_size: int,
+    motion: MotionConfig | None,
+) -> None:
+    session = backend.open.return_value
+    session.read.side_effect = [
+        {
+            "grid_size": grid_size,
+            "target_slots": 1,
+            "silicon_temperature_c": 24,
+            "motion": {
+                "aggregates": values,
+                "global_indicator_1": 0,
+                "global_indicator_2": 0,
+                "status": 0,
+                "detected_aggregates": 0,
+            },
+        }
+        for values in ((0,) * 16, tuple(range(16)))
+    ]
+    run_example("range_motion.py", "--bus", bus, "--grid-size", str(grid_size), *args)
+    backend.open.assert_called_once_with("/dev/mock", bus, option, 1)
+    session.start.assert_called_once_with(
+        RangingConfig(grid_size=grid_size, outputs=Output.MOTION, motion=motion)
+    )
+    side = grid_size // 4
+    assert capsys.readouterr().out.splitlines() == [
+        f"Motion ({side}x{side} zones per group):",
+        "    0     1     2     3",
+        "    4     5     6     7",
+        "    8     9    10    11",
+        "   12    13    14    15",
+    ]
 
 
 @pytest.mark.parametrize(

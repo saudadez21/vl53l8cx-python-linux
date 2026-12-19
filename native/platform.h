@@ -9,7 +9,6 @@
 
 /* ULD buffer capacity. The active slot count belongs to each open device. */
 #define VL53L8CX_NB_TARGET_PER_ZONE 4U
-#define VL53L8CX_DISABLE_MOTION_INDICATOR
 
 typedef struct vl53l8cx_platform VL53L8CX_Platform;
 

@@ -229,6 +229,7 @@ static int native_exec(PyObject *module)
         ADD_OUTPUT(TARGET_COUNT) < 0 || ADD_OUTPUT(SIGNAL_PER_SPAD) < 0 ||
         ADD_OUTPUT(RANGE_SIGMA) < 0 || ADD_OUTPUT(DISTANCE) < 0 ||
         ADD_OUTPUT(REFLECTANCE) < 0 || ADD_OUTPUT(TARGET_STATUS) < 0 ||
+        ADD_OUTPUT(MOTION) < 0 ||
         PyModule_AddIntMacro(module, VL53L8CX_OUTPUT_ALL) < 0) {
         return -1;
     }

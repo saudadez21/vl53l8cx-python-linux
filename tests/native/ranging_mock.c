@@ -28,6 +28,7 @@ static uint8_t power_mode;
 static bool wake_pending;
 static int dci_log_fd = -1;
 static uint16_t dci_index;
+static unsigned int motion_fail_write;
 static char xtalk_fault[16];
 static uint8_t xtalk_data[VL53L8CX_XTALK_BUFFER_SIZE];
 static bool calibration_configured;
@@ -203,8 +204,12 @@ static int frame_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t 
     }
     /* Only single-block DCI writes have a matching payload length. */
     if (reg + size == VL53L8CX_UI_CMD_END + 1 && size >= 12) {
+        uint16_t index = ((uint16_t)data[0] << 8) | data[1];
         if (size == 12) {
-            dci_index = ((uint16_t)data[0] << 8) | data[1];
+            dci_index = index;
+        } else if (index == VL53L8CX_DCI_MOTION_DETECTOR_CFG &&
+                   motion_fail_write != 0 && --motion_fail_write == 0) {
+            return EREMOTEIO;
         } else if (dci_log_fd >= 0 &&
                    size == 12U + (((uint32_t)data[2] << 4) | (data[3] >> 4)) &&
                    write(dci_log_fd, data, size) != size) {
@@ -276,6 +281,7 @@ static int mock_open(VL53L8CX_Platform *platform, const char *device)
     const char *path = "/dev/null";
     const vl53l8cx_transport_ops *transport = &mock_transport;
     dci_log_fd = -1;
+    motion_fail_write = 0;
     decoder_size = 0;
     xtalk_fault[0] = '\0';
     calibration_configured = false;
@@ -287,6 +293,8 @@ static int mock_open(VL53L8CX_Platform *platform, const char *device)
     } else if ((sscanf(device, "xtalk:%d:%15[^:]:%n", &dci_log_fd, xtalk_fault,
                        &offset) == 2 ||
                 sscanf(device, "frame-stream:%d:%n", &dci_log_fd, &offset) == 1 ||
+                sscanf(device, "motion-fault:%u:%n", &motion_fail_write, &offset) ==
+                    1 ||
                 sscanf(device, "decode-frames:%u:%n", &decoder_size, &offset) == 1) &&
                offset > 0) {
         path = device + offset;

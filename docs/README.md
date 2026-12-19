@@ -14,6 +14,7 @@
 - [Read frames in a loop](ranging.md#read-repeatedly)
 - [Read multiple targets per zone](ranging.md#multiple-targets-per-zone)
 - [Select output fields](ranging.md#select-output-fields)
+- [Measure motion between frames](ranging.md#motion-indicator)
 - [Set the grid size, frame rate, and target selection](ranging.md#ranging-configuration)
 - [Sleep and wake between measurements](ranging.md#sleep-and-wake)
 - [Calibrate cover glass crosstalk and configure temperature compensation](calibration.md)

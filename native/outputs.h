@@ -22,9 +22,9 @@ enum {
     VL53L8CX_OUTPUT_LIST_SIZE,
 };
 
-/* The eight selectable fields occupy bits 3 through 10. */
+/* The first three output blocks are mandatory. */
 #define VL53L8CX_OUTPUT_ALL                                                            \
-    ((1U << VL53L8CX_OUT_MOTION) - (1U << VL53L8CX_OUT_AMBIENT_PER_SPAD))
+    ((1U << VL53L8CX_OUTPUT_LIST_SIZE) - (1U << VL53L8CX_OUT_AMBIENT_PER_SPAD))
 
 enum { VL53L8CX_FRAME_HEADER_SIZE = 16, VL53L8CX_FRAME_TRAILER_SIZE = 8 };
 
@@ -34,7 +34,7 @@ typedef struct {
     size_t offset;
     size_t capacity;
     const char *name;
-    bool per_target;
+    enum { VL53L8CX_FIXED, VL53L8CX_PER_ZONE, VL53L8CX_PER_TARGET } layout;
 } vl53l8cx_output_field;
 
 extern const vl53l8cx_output_field vl53l8cx_fields[VL53L8CX_OUTPUT_LIST_SIZE];

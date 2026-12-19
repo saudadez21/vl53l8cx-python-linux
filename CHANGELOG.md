@@ -3,7 +3,8 @@
 ## 0.1.0
 
 - VL53L8CX detection and 4x4 or 8x8 ranging over Linux I2C and SPI.
-- Eight selectable ranging outputs and sensor temperature in each frame.
+- Selectable ranging outputs and sensor temperature in each frame.
+- Motion intensity for 16 groups with a configurable distance window.
 - One to four target slots per zone via `VL53L8CX.open(device, target_slots=...)`.
   Target fields use `[zone][slot]`. `frame.target_count` uses `[zone]`.
 - Autonomous and continuous modes with configurable target order and sharpener.

@@ -11,6 +11,7 @@ from vl53l8cx import (
     SPI,
     VL53L8CX,
     GPIOLine,
+    MotionConfig,
     Output,
     Pins,
     RangingConfig,
@@ -141,8 +142,17 @@ def test_output_groups() -> None:
         | Output.SIGNAL_PER_SPAD
         | Output.RANGE_SIGMA
         | Output.REFLECTANCE
+        | Output.MOTION
     )
     assert Output.ALL & ~Output.DEFAULT == Output.ALL ^ Output.DEFAULT
+
+
+def test_motion_window_requires_motion_output() -> None:
+    assert RangingConfig(outputs=Output.MOTION).motion is None
+    with pytest.raises(ValueError, match="Output.MOTION"):
+        RangingConfig(motion=MotionConfig())
+    with pytest.raises(TypeError, match="MotionConfig"):
+        RangingConfig(outputs=Output.MOTION, motion=(400, 1500))
 
 
 @pytest.mark.parametrize("outputs", [True, int(Output.DEFAULT), "distance", None])
