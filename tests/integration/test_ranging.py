@@ -51,6 +51,7 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
         "vl53l8cx_set_integration_time_ms",
         "vl53l8cx_set_target_order",
         "vl53l8cx_set_sharpener_percent",
+        "vl53l8cx_set_VHV_repeat_count",
         "vl53l8cx_dci_replace_data",
         "vl53l8cx_gpio_request",
         "vl53l8cx_gpio_set",
@@ -85,6 +86,7 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
             "native/i2c.c",
             "native/spi.c",
             "vendor/STSW-IMG040/src/vl53l8cx_api.c",
+            "vendor/STSW-IMG040/src/vl53l8cx_plugin_xtalk.c",
             "tests/native/ranging_mock.c",
             *(f"-Wl,--wrap={symbol}" for symbol in wraps),
             "-o",
@@ -244,15 +246,16 @@ def _assert_frame(
         assert actual == (expected if outputs & flag else None), flag.name
 
 
-def _dci_writes(trace: bytes) -> dict[int, bytes]:
-    writes = {}
+def _dci_records(trace: bytes) -> Iterator[tuple[int, bytes]]:
     while trace:
         index, length = unpack(">HH", trace[:4])
         length >>= 4
-        writes[index] = trace[4 : 4 + length]
+        yield index, trace[4 : 4 + length]
         trace = trace[12 + length :]
 
-    return writes
+
+def _dci_writes(trace: bytes) -> dict[int, bytes]:
+    return dict(_dci_records(trace))
 
 
 @pytest.mark.parametrize("slots", [1, 2, 3, 4])
@@ -472,6 +475,11 @@ def test_invalid_timeout(
         pytest.param({"integration_time_ms": 1001}, id="long-integration"),
         pytest.param({"sharpener_percent": -1}, id="negative-sharpener"),
         pytest.param({"sharpener_percent": 100}, id="high-sharpener"),
+        pytest.param({"xtalk_margin_kcps_per_spad": -1}, id="negative-margin"),
+        pytest.param({"xtalk_margin_kcps_per_spad": 10001}, id="high-margin"),
+        pytest.param({"vhv_repeat_count": -1}, id="negative-vhv-count"),
+        pytest.param({"vhv_repeat_count": 1 << 32}, id="high-vhv-count"),
+        pytest.param({"vhv_repeat_count": 1 << 80}, id="overflow-vhv-count"),
         pytest.param(
             {"mode": RangingMode.CONTINUOUS, "integration_time_ms": 15},
             id="continuous-integration",
@@ -498,6 +506,14 @@ def test_invalid_start_settings(
         sensor.stop()
 
 
+@pytest.mark.parametrize("field", ["xtalk_margin_kcps_per_spad", "vhv_repeat_count"])
+def test_xtalk_and_vhv_require_integers(
+    open_sensor: Callable[[str], VL53L8CX], field: str
+) -> None:
+    with open_sensor("not-ready") as sensor, pytest.raises(TypeError):
+        sensor.start(RangingConfig(**{field: True}))
+
+
 def test_external_sync_requires_bool(open_sensor: Callable[[str], VL53L8CX]) -> None:
     with (
         open_sensor("not-ready") as sensor,
@@ -516,7 +532,7 @@ def test_native_rejects_truncated_enum_values(
     setattr(config, field, value)
     with (
         closing(native.open("not-ready", "i2c", 0x29, 1)) as session,
-        pytest.raises(ValueError, match=field.replace("_", " ")),
+        pytest.raises(ValueError, match=field),
     ):
         session.start(config)
 
@@ -620,6 +636,212 @@ def test_failed_setting_allows_retry_on_same_session(
     ]
 
 
+@pytest.mark.parametrize(
+    ("slots", "distance", "reflectance", "samples"),
+    [
+        (1, 600, 1, 1),
+        (4, 3000, 99, 16),
+    ],
+)
+def test_xtalk_calibration_and_ranging(
+    open_sensor: Callable[..., VL53L8CX],
+    tmp_path: Path,
+    slots: int,
+    distance: int,
+    reflectance: int,
+    samples: int,
+) -> None:
+    frame = _wire_frame(64, 1, Output.ALL, slots)
+    frames = tmp_path / "frames"
+    default = _wire_frame(16, 1, slots=slots)
+    frames.write_bytes(
+        b"".join(pack(">H", len(data)) + data for data in (default, frame, default))
+    )
+    path = tmp_path / "dci"
+    pins = Pins(sync=GPIOLine("mock-sync", 0))
+    with (
+        path.open("wb") as log,
+        open_sensor(
+            f"xtalk:{log.fileno()}:ok:{frames}", pins=pins, target_slots=slots
+        ) as sensor,
+    ):
+        # Continuous mode clears the single-range flag needed for calibration.
+        sensor.start(RangingConfig(mode=RangingMode.CONTINUOUS))
+        _assert_frame(sensor.read(timeout=0), 4, slots=slots)
+        sensor.stop()
+        assert _dci_writes(path.read_bytes())[0xD964] == bytes(4)
+        log.seek(0)
+        log.truncate()
+        sensor.calibrate_xtalk(
+            distance_mm=distance, reflectance_percent=reflectance, samples=samples
+        )
+        records = list(_dci_records(path.read_bytes()))
+        writes = dict(records)
+        assert writes[0x5470][:4] == pack(">HH", reflectance * 16, distance * 4)
+        assert writes[0x5470][7] == samples
+        # The calibration output count reaches 256 with four slots at 8x8.
+        assert writes[0xD980][20:24] == _block_header(0x9FFC, 64 * slots, 4)
+        assert writes[0xD968] == pack(">II", 180 + 16 * 64 * slots, 18)
+        # Both the calibration and the default configuration overwrite slot settings.
+        assert [(i, b) for i, b in records if i in (0xDB80, 0x5478, 0xD964)] == [
+            (0xDB80, bytes((0, 1, 0, slots))),
+            (0x5478, b"\xa5" * 15 + bytes((max(2, slots),))),
+            (0xD964, pack(">I", 1)),
+        ] * 2
+
+        sensor.start(
+            RangingConfig(
+                grid_size=8,
+                outputs=Output.ALL,
+                external_sync=True,
+                xtalk_margin_kcps_per_spad=10000,
+                vhv_repeat_count=2**32 - 1,
+            )
+        )
+        writes = _dci_writes(path.read_bytes())
+        assert writes[0xAD94] == pack(">I", 10000 * 2048) + b"\xa5" * 12
+        assert writes[0xAD60] == b"\xa5" * 4 + pack(">I", 2**32 - 1) + b"\xa5" * 8
+        assert writes[0xAD30][2] == RangingMode.AUTONOMOUS
+        assert writes[0xB5F0][0] & 2
+        sensor.trigger()
+        _assert_frame(sensor.read(timeout=0), 8, Output.ALL, slots)
+        sensor.stop()
+
+        sensor.start(RangingConfig(mode=RangingMode.CONTINUOUS))
+        writes = _dci_writes(path.read_bytes())
+        assert writes[0xAD94][:4] == pack(">I", 50 * 2048)
+        assert writes[0xAD60][4:8] == bytes(4)
+        assert writes[0xAD30][2] == RangingMode.CONTINUOUS
+        assert not writes[0xB5F0][0] & 2
+        _assert_frame(sensor.read(timeout=0), 4, slots=slots)
+
+
+def test_xtalk_export_and_restore(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
+) -> None:
+    with (tmp_path / "dci").open("wb") as log:
+        device = f"xtalk:{log.fileno()}:ok:/dev/null"
+        with open_sensor(device) as sensor:
+            factory = sensor.get_xtalk_calibration()
+            sensor.calibrate_xtalk(distance_mm=600, reflectance_percent=3, samples=4)
+            calibrated = sensor.get_xtalk_calibration()
+            assert isinstance(calibrated, bytes) and len(calibrated) == 776
+            assert calibrated[-8:] == bytes.fromhex("0000000f00010304")
+            assert calibrated[0x34:0x38] == bytes.fromhex("00010203")
+            assert calibrated != factory
+
+        with open_sensor(device) as sensor:
+            assert sensor.get_xtalk_calibration() == factory
+            sensor.set_xtalk_calibration(calibrated)
+            sensor.sleep()
+            sensor.wake()
+            assert sensor.get_xtalk_calibration() == calibrated
+
+
+def test_xtalk_validation_before_writes(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
+) -> None:
+    path = tmp_path / "dci"
+    with (
+        path.open("wb") as log,
+        open_sensor(f"xtalk:{log.fileno()}:ok:/dev/null") as sensor,
+    ):
+        blob = sensor.get_xtalk_calibration()
+        log.seek(0)
+        log.truncate()
+        valid = {"distance_mm": 600, "reflectance_percent": 3, "samples": 4}
+        for field, low, high in (
+            ("distance_mm", 599, 3001),
+            ("reflectance_percent", 0, 100),
+            ("samples", 0, 17),
+        ):
+            for value in (low, high, valid[field] + 65536):
+                with pytest.raises(ValueError):
+                    sensor.calibrate_xtalk(**(valid | {field: value}))
+            with pytest.raises(TypeError):
+                sensor.calibrate_xtalk(**(valid | {field: True}))
+        for bad_blob in (
+            blob[:-1],
+            blob + b"\0",
+            blob[:-1] + b"\0",
+            blob[:0x134] + b"\0" + blob[0x135:],
+        ):
+            with pytest.raises(ValueError):
+                sensor.set_xtalk_calibration(bad_blob)
+        with pytest.raises(TypeError):
+            sensor.set_xtalk_calibration(bytearray(blob))
+        assert path.read_bytes() == b""
+        assert sensor.get_xtalk_calibration() == blob
+
+
+def test_xtalk_requires_idle_awake_session(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
+) -> None:
+    frames = tmp_path / "frames"
+    frames.write_bytes(pack(">H", 128))
+    with (
+        (tmp_path / "dci").open("wb") as log,
+        open_sensor(f"xtalk:{log.fileno()}:ok:{frames}") as sensor,
+    ):
+        data = sensor.get_xtalk_calibration()
+
+        def check_rejected() -> None:
+            with pytest.raises(RuntimeError):
+                sensor.calibrate_xtalk(
+                    distance_mm=600, reflectance_percent=3, samples=4
+                )
+            with pytest.raises(RuntimeError):
+                sensor.get_xtalk_calibration()
+            with pytest.raises(RuntimeError):
+                sensor.set_xtalk_calibration(data)
+
+        sensor.sleep()
+        check_rejected()
+        sensor.wake()
+        sensor.start()
+        check_rejected()
+    check_rejected()
+
+
+@pytest.mark.parametrize(
+    ("operation", "fault"),
+    [
+        ("calibrate", "timeout"),
+        ("calibrate", "start"),
+        ("calibrate", "failed"),
+        ("calibrate", "reset"),
+        ("calibrate", "malformed"),
+        ("get", "malformed"),
+        ("get", "read"),
+        ("set", "write"),
+    ],
+)
+def test_failed_xtalk_operation_closes_session(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path, operation: str, fault: str
+) -> None:
+    with (tmp_path / "dci").open("wb") as log:
+        if operation == "set":
+            with open_sensor(f"xtalk:{log.fileno()}:ok:/dev/null") as source:
+                blob = source.get_xtalk_calibration()
+        with open_sensor(f"xtalk:{log.fileno()}:{fault}:/dev/null") as sensor:
+            with pytest.raises(OSError) as error:
+                if operation == "get":
+                    sensor.get_xtalk_calibration()
+                elif operation == "set":
+                    sensor.set_xtalk_calibration(blob)
+                else:
+                    sensor.calibrate_xtalk(
+                        distance_mm=600, reflectance_percent=3, samples=4
+                    )
+            assert sensor.closed
+        if fault == "timeout":
+            assert isinstance(error.value, TimeoutError)
+        elif fault in ("read", "write", "reset", "start"):
+            assert error.value.errno == errno.EREMOTEIO
+        elif fault == "failed":
+            assert "ST ULD status 4" in str(error.value)
+
+
 def _assert_power_changes_rejected(sensor: VL53L8CX) -> None:
     for change in (sensor.sleep, sensor.wake):
         with pytest.raises(RuntimeError):
@@ -696,6 +918,8 @@ def test_sleep_requires_i2c_enabled_and_blocks_lp_and_address_changes(
     pins = Pins(lp=GPIOLine("mock-lp", 0))
     with VL53L8CX.open("not-ready", bus=I2C(0x2A), pins=pins) as sensor:
         sensor.set_lp(False)
+        with pytest.raises(RuntimeError):
+            sensor.get_xtalk_calibration()
         _assert_power_changes_rejected(sensor)
         sensor.set_lp(True)
         sensor.sleep()

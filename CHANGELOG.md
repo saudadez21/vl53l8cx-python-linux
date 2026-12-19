@@ -9,6 +9,8 @@
 - Autonomous and continuous modes with configurable target order and sharpener.
   Autonomous mode also supports adjustable integration time.
 - Sleep and wake between ranging sessions without reloading firmware.
+- Cover glass crosstalk calibration, calibration data export and restore,
+  adjustable crosstalk margin, and periodic temperature compensation.
 - CPython 3.13+ support and command-line examples for both interfaces.
 - [Cubie A7S wiring and validation](docs/hardware/cubie-a7s.md) with the Pololu
   #3419 carrier.

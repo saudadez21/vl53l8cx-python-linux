@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "vl53l8cx_api.h"
+#include "vl53l8cx_plugin_xtalk.h"
 
 enum { TEST_ADDRESS = 0x2A, TEST_SPEED_HZ = 1500000 };
 
@@ -236,6 +237,11 @@ static void check_failed_dci_read(VL53L8CX_Configuration *sensor,
     dci_fault = NO_DCI_FAILURE;
 }
 
+static uint8_t calibrate_xtalk(VL53L8CX_Configuration *sensor, uint8_t samples)
+{
+    return vl53l8cx_calibrate_xtalk(sensor, 3, samples, 600);
+}
+
 static void check_bus(bus_kind kind, uint32_t chunk, uint32_t write_size)
 {
     VL53L8CX_Configuration sensor = {0};
@@ -296,6 +302,7 @@ static void check_bus(bus_kind kind, uint32_t chunk, uint32_t write_size)
                           VL53L8CX_RANGING_MODE_CONTINUOUS);
     check_failed_dci_read(&sensor, vl53l8cx_set_external_sync_pin_enable, 1);
     check_failed_dci_read(&sensor, vl53l8cx_set_ranging_frequency_hz, 30);
+    check_failed_dci_read(&sensor, calibrate_xtalk, 4);
 
     assert(vl53l8cx_platform_close(platform) == 0);
     assert(fcntl(adapter_fd, F_GETFD) == -1 && errno == EBADF);

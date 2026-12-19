@@ -110,6 +110,7 @@ and closes the device.
 - [Read up to four targets per zone](docs/ranging.md#multiple-targets-per-zone)
 - [Select output fields](docs/ranging.md#select-output-fields)
 - [Sleep and wake between measurements](docs/ranging.md#sleep-and-wake)
+- [Cover glass calibration and temperature compensation](docs/calibration.md)
 - [Troubleshooting](docs/hardware.md#troubleshooting)
 - [Changing the I2C address](docs/hardware.md#change-the-i2c-address)
 - [Optional GPIO lines for interrupts, triggers, and LP control](docs/gpio.md)

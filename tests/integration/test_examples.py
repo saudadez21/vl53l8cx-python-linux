@@ -309,6 +309,96 @@ def test_sleep_wake(
     ]
 
 
+_XTALK_ARGS = (
+    "--distance-mm",
+    "750",
+    "--reflectance-percent",
+    "5",
+    "--samples",
+    "8",
+)
+
+
+@pytest.mark.parametrize(
+    ("bus", "args", "option"),
+    [
+        ("i2c", ("--address", "0x2a"), 0x2A),
+        ("spi", ("--speed-hz", "1000000"), 1_000_000),
+    ],
+)
+def test_calibrate_xtalk(
+    backend: Mock,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    bus: str,
+    args: tuple[str, ...],
+    option: int,
+) -> None:
+    path = tmp_path / "xtalk.bin"
+    data = bytes(range(256)) * 3 + bytes(8)
+    session = backend.open.return_value
+    session.get_xtalk_calibration.return_value = data
+    session.read.side_effect = [
+        frame_data(4),
+        {**frame_data(4, 200), "target_status": ((6,),) + ((5,),) * 15},
+    ]
+    run_example(
+        "calibrate_xtalk.py", "--bus", bus, *args, "--save", str(path), *_XTALK_ARGS
+    )
+    assert path.read_bytes() == data
+    assert backend.mock_calls == [
+        call.open("/dev/mock", bus, option, 1),
+        call.open().calibrate_xtalk(750, 5, 8),
+        call.open().get_xtalk_calibration(),
+        call.open().close(),
+        call.open("/dev/mock", bus, option, 1),
+        call.open().set_xtalk_calibration(data),
+        call.open().start(RangingConfig()),
+        call.open().read(1.0),
+        call.open().read(1.0),
+        call.open().close(),
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        f"Saved 776 bytes to {path}",
+        f"Distances (mm): {[None, *range(201, 216)]}",
+    ]
+
+
+def test_load_xtalk_without_calibrating(backend: Mock, tmp_path: Path) -> None:
+    path = tmp_path / "xtalk.bin"
+    path.write_bytes(bytes(776))
+    session = backend.open.return_value
+    session.read.return_value = frame_data(4)
+    run_example("calibrate_xtalk.py", "--bus", "spi", "--load", str(path))
+    session.calibrate_xtalk.assert_not_called()
+    session.set_xtalk_calibration.assert_called_once_with(path.read_bytes())
+    session.start.assert_called_once_with(RangingConfig())
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("--save", "new.bin", "--distance-mm", "600"),
+        ("--load", "saved.bin", "--samples", "4"),
+        ("--save", "saved.bin", *_XTALK_ARGS),
+    ],
+)
+def test_reject_invalid_xtalk_options_before_open(
+    backend: Mock,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args: tuple[str, ...],
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "saved.bin"
+    path.write_bytes(b"existing")
+    with pytest.raises(SystemExit) as error:
+        run_example("calibrate_xtalk.py", "--bus", "i2c", *args)
+    assert error.value.code == 2
+    backend.open.assert_not_called()
+    assert path.read_bytes() == b"existing"
+
+
 def test_change_address_without_gpio(backend: Mock) -> None:
     backend.probe.return_value = True
     run_example("change_i2c_address.py", "--address", "0x30", "--test-address", "0x2a")

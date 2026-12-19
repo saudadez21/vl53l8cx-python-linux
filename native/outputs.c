@@ -2,6 +2,8 @@
 
 #include <string.h>
 
+#include "vl53l8cx_plugin_xtalk.h"
+
 /* With four-slot buffers, the ULD header supplies the multi-target block IDs.
  * single_index is the corresponding one-slot ID, or zero for shared IDs. */
 #define FIELD(header, single_index, member, name, per_target)                          \
@@ -36,6 +38,28 @@ const vl53l8cx_output_field vl53l8cx_fields[VL53L8CX_OUTPUT_LIST_SIZE] = {
                              .single_index = 0xD858},
 };
 
+uint8_t vl53l8cx_reset_pipeline(VL53L8CX_Configuration *config)
+{
+    uint8_t slots = config->platform.target_slots;
+    uint8_t pipe[] = {slots, 0, 1, 0};
+    uint8_t status =
+        vl53l8cx_dci_write_data(config, pipe, VL53L8CX_DCI_PIPE_CONTROL, sizeof(pipe));
+    if (status != VL53L8CX_STATUS_OK) {
+        return status;
+    }
+    /* ST processes two targets internally even with a single output slot. */
+    uint8_t targets = slots == 1 ? 2 : slots;
+    status = vl53l8cx_dci_replace_data(
+        config, config->temp_buffer, VL53L8CX_DCI_FW_NB_TARGET, 16, &targets, 1, 0x0C);
+    if (status != VL53L8CX_STATUS_OK) {
+        return status;
+    }
+    /* Calibration can follow continuous ranging, which clears this flag. */
+    uint32_t single_range = 1;
+    return vl53l8cx_dci_write_data(config, (uint8_t *)&single_range,
+                                   VL53L8CX_DCI_SINGLE_RANGE, sizeof(single_range));
+}
+
 uint32_t vl53l8cx_output_enables(uint32_t requested)
 {
     /* The ULD uses the count to assign status 255 to empty zones. */
@@ -65,6 +89,23 @@ static uint32_t payload_size(uint32_t header)
     uint32_t count = (header >> 4) & 0xfffU;
     uint32_t type = header & 0xfU;
     return type > 1 && type < 13 ? count * type : count;
+}
+
+bool vl53l8cx_valid_xtalk(const uint8_t data[VL53L8CX_XTALK_BUFFER_SIZE])
+{
+    /* A saved calibration is a sequence of firmware writes. Check the block
+     * headers against ST's read command, excluding its prefix and footer. */
+    static const uint8_t footer[] = {0, 0, 0, 0x0f, 0, 1, 3, 4};
+    const size_t end = VL53L8CX_XTALK_BUFFER_SIZE - sizeof(footer);
+    size_t offset = 0;
+    for (size_t i = 4; i < sizeof(VL53L8CX_GET_XTALK_CMD) - 8; i += 4) {
+        const uint8_t *header = VL53L8CX_GET_XTALK_CMD + i;
+        if (offset + 4 > end || memcmp(data + offset, header, 4) != 0) {
+            return false;
+        }
+        offset += 4 + payload_size(((uint32_t)header[2] << 8) | header[3]);
+    }
+    return offset == end && memcmp(data + end, footer, sizeof(footer)) == 0;
 }
 
 uint32_t vl53l8cx_output_list(uint32_t *list, uint32_t enabled, uint8_t zones,

@@ -26,6 +26,7 @@ def test_linux_register_transactions(tmp_path: Path) -> None:
             "native/i2c.c",
             "native/spi.c",
             "vendor/STSW-IMG040/src/vl53l8cx_api.c",
+            "vendor/STSW-IMG040/src/vl53l8cx_plugin_xtalk.c",
             "tests/native/transport_mock.c",
             "-Wl,--wrap=ioctl",
             "-o",

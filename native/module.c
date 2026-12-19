@@ -10,17 +10,22 @@ typedef struct {
     PyObject *sensor_type;
 } module_state;
 
-int vl53l8cx_parse_uint32(PyObject *arg, uint32_t *value)
+int vl53l8cx_parse_uint32(PyObject *arg, const char *name, uint32_t *value)
 {
+    if (PyBool_Check(arg)) {
+        PyErr_Format(PyExc_TypeError, "%s must be an integer", name);
+        return 0;
+    }
     int overflow;
-    long number = PyLong_AsLongAndOverflow(arg, &overflow);
+    long long number = PyLong_AsLongLongAndOverflow(arg, &overflow);
     if (number == -1 && PyErr_Occurred()) {
         return 0;
     }
-    /* Let the core use the operation's own argument error for out-of-range integers. */
-    *value = overflow || number < 0 || (unsigned long)number > UINT32_MAX
-                 ? UINT32_MAX
-                 : (uint32_t)number;
+    if (overflow || number < 0 || number > UINT32_MAX) {
+        PyErr_Format(PyExc_ValueError, "%s must be an unsigned 32-bit integer", name);
+        return 0;
+    }
+    *value = (uint32_t)number;
     return 1;
 }
 
@@ -28,7 +33,7 @@ static int parse_endpoint(PyObject *device_arg, PyObject *bus_arg, PyObject *opt
                           PyObject **filename, vl53l8cx_endpoint *endpoint)
 {
     uint32_t option;
-    if (!vl53l8cx_parse_uint32(option_arg, &option)) {
+    if (!vl53l8cx_parse_uint32(option_arg, "bus option", &option)) {
         return 0;
     }
     if (PyUnicode_CompareWithASCIIString(bus_arg, "i2c") == 0) {
@@ -150,10 +155,7 @@ static PyObject *native_open(PyObject *module, PyObject *args)
         return NULL;
     }
     uint32_t target_slots;
-    if (PyBool_Check(slots_arg)) {
-        return PyErr_Format(PyExc_TypeError, "target_slots must be an integer");
-    }
-    if (!vl53l8cx_parse_uint32(slots_arg, &target_slots)) {
+    if (!vl53l8cx_parse_uint32(slots_arg, "target_slots", &target_slots)) {
         return NULL;
     }
 

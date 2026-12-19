@@ -191,6 +191,71 @@ def test_sleep_wake_and_reopen(connection: tuple[str, I2C | SPI]) -> None:
         assert frame.grid_size == 4 and frame.target_slots == 1
 
 
+def test_restore_xtalk_calibration(connection: tuple[str, I2C | SPI]) -> None:
+    device, bus = connection
+    with VL53L8CX.open(device, bus=bus) as sensor:
+        data = sensor.get_xtalk_calibration()
+        assert isinstance(data, bytes) and len(data) == 776
+
+    with VL53L8CX.open(device, bus=bus, target_slots=4) as sensor:
+        sensor.set_xtalk_calibration(data)
+        assert sensor.get_xtalk_calibration() == data
+        sensor.start(
+            RangingConfig(
+                grid_size=8,
+                outputs=Output.ALL,
+                xtalk_margin_kcps_per_spad=75,
+                vhv_repeat_count=2,
+            )
+        )
+        sensor.read(timeout=2.0)
+        for _ in range(4):
+            _check_all_outputs(sensor.read(timeout=2.0), 8, 4)
+        sensor.stop()
+        sensor.start()
+        assert sensor.read(timeout=2.0).grid_size == 4
+
+
+def test_calibrate_xtalk(connection: tuple[str, I2C | SPI]) -> None:
+    distance = os.environ.get("VL53L8CX_XTALK_DISTANCE_MM")
+    reflectance = os.environ.get("VL53L8CX_XTALK_REFLECTANCE_PERCENT")
+    if not distance or not reflectance:
+        pytest.skip(
+            "set VL53L8CX_XTALK_DISTANCE_MM and VL53L8CX_XTALK_REFLECTANCE_PERCENT "
+            "for a full-FoV calibration target"
+        )
+
+    device, bus = connection
+    sync = None
+    if os.environ.get("VL53L8CX_SYNC_CHIP") and os.environ.get("VL53L8CX_SYNC_OFFSET"):
+        sync = optional_line("SYNC")
+    with VL53L8CX.open(device, bus=bus, pins=Pins(sync=sync), target_slots=4) as sensor:
+        sensor.calibrate_xtalk(
+            distance_mm=int(distance), reflectance_percent=int(reflectance), samples=4
+        )
+        data = sensor.get_xtalk_calibration()
+        assert len(data) == 776
+        sensor.start(
+            RangingConfig(grid_size=8, mode=RangingMode.CONTINUOUS, outputs=Output.ALL)
+        )
+        sensor.read(timeout=2.0)
+        _check_all_outputs(sensor.read(timeout=2.0), 8, 4)
+        sensor.stop()
+
+        if sync is not None:
+            sensor.start(RangingConfig(external_sync=True))
+            with pytest.raises(TimeoutError):
+                sensor.read(timeout=0.4)
+            sensor.trigger()
+            assert sensor.read(timeout=2.0).grid_size == 4
+
+    with VL53L8CX.open(device, bus=bus) as sensor:
+        sensor.set_xtalk_calibration(data)
+        assert sensor.get_xtalk_calibration() == data
+        sensor.start()
+        assert sensor.read(timeout=2.0).grid_size == 4
+
+
 def test_interrupt_line_emits_falling_edge(
     connection: tuple[str, I2C | SPI], interrupt: GPIOLine
 ) -> None:
