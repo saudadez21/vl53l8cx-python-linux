@@ -11,7 +11,7 @@ typedef struct {
 
 PyObject *vl53l8cx_native_open(PyTypeObject *type, PyObject *filename,
                                const vl53l8cx_endpoint *endpoint,
-                               const vl53l8cx_pins *pins)
+                               const vl53l8cx_pins *pins, uint32_t target_slots)
 {
     sensor_object *self = (sensor_object *)type->tp_alloc(type, 0);
     if (self == NULL) {
@@ -32,7 +32,7 @@ PyObject *vl53l8cx_native_open(PyTypeObject *type, PyObject *filename,
 
     vl53l8cx_result result;
     Py_BEGIN_ALLOW_THREADS
-        result = vl53l8cx_sensor_open(endpoint, pins, &self->sensor);
+        result = vl53l8cx_sensor_open(endpoint, pins, target_slots, &self->sensor);
     Py_END_ALLOW_THREADS
     if (PyErr_CheckSignals() < 0) {
         Py_DECREF(self);
@@ -127,36 +127,55 @@ static PyObject *sensor_start(PyObject *object, PyObject *config)
     Py_RETURN_NONE;
 }
 
-static PyObject *field_values(const vl53l8cx_frame *frame, unsigned int index)
+static PyObject *field_value(const vl53l8cx_frame *frame, unsigned int index, size_t i)
 {
-    _Static_assert(VL53L8CX_NB_TARGET_PER_ZONE == 1, "One target slot per zone");
     const vl53l8cx_output_field *field = &vl53l8cx_fields[index];
     const void *values = (const uint8_t *)&frame->data + field->offset;
+    switch (field->header & 0xfU) {
+        case 1:
+            return PyLong_FromLong(((const uint8_t *)values)[i]);
+        case 2:
+            return PyLong_FromLong(index == VL53L8CX_OUT_DISTANCE
+                                       ? frame->data.distance_mm[i]
+                                       : ((const uint16_t *)values)[i]);
+        case 4:
+            return PyLong_FromUnsignedLong(((const uint32_t *)values)[i]);
+        default:
+            return PyErr_Format(PyExc_SystemError, "invalid field %s", field->name);
+    }
+}
+
+static PyObject *zone_value(const vl53l8cx_frame *frame, unsigned int index,
+                            size_t zone)
+{
+    if (!vl53l8cx_fields[index].per_target) {
+        return field_value(frame, index, zone);
+    }
+
+    PyObject *targets = PyTuple_New(frame->target_slots);
+    if (targets == NULL) {
+        return NULL;
+    }
+    size_t first = zone * frame->target_slots;
+    for (size_t slot = 0; slot < frame->target_slots; slot++) {
+        PyObject *value = field_value(frame, index, first + slot);
+        if (value == NULL) {
+            Py_DECREF(targets);
+            return NULL;
+        }
+        PyTuple_SET_ITEM(targets, slot, value);
+    }
+    return targets;
+}
+
+static PyObject *field_values(const vl53l8cx_frame *frame, unsigned int index)
+{
     PyObject *zones = PyTuple_New(frame->resolution);
     if (zones == NULL) {
         return NULL;
     }
-    for (Py_ssize_t zone = 0; zone < frame->resolution; zone++) {
-        PyObject *value;
-        switch (field->header & 0xfU) {
-            case 1:
-                value = PyLong_FromLong(((const uint8_t *)values)[zone]);
-                break;
-            case 2:
-                value = PyLong_FromLong(index == VL53L8CX_OUT_DISTANCE
-                                            ? frame->data.distance_mm[zone]
-                                            : ((const uint16_t *)values)[zone]);
-                break;
-            case 4:
-                value = PyLong_FromUnsignedLong(((const uint32_t *)values)[zone]);
-                break;
-            default:
-                Py_DECREF(zones);
-                return PyErr_Format(PyExc_SystemError, "invalid field %s", field->name);
-        }
-        if (value != NULL && field->per_target) {
-            value = Py_BuildValue("(N)", value);
-        }
+    for (size_t zone = 0; zone < frame->resolution; zone++) {
+        PyObject *value = zone_value(frame, index, zone);
         if (value == NULL) {
             Py_DECREF(zones);
             return NULL;
@@ -171,7 +190,7 @@ static PyObject *frame_result(const vl53l8cx_frame *frame)
     int grid_size = frame->resolution == VL53L8CX_RESOLUTION_4X4 ? 4 : 8;
     PyObject *result =
         Py_BuildValue("{s:i,s:i,s:i}", "grid_size", grid_size, "target_slots",
-                      (int)VL53L8CX_NB_TARGET_PER_ZONE, "silicon_temperature_c",
+                      (int)frame->target_slots, "silicon_temperature_c",
                       (int)frame->data.silicon_temp_degc);
     if (result == NULL) {
         return NULL;

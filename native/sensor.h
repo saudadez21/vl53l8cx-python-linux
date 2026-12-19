@@ -10,6 +10,6 @@ PyObject *vl53l8cx_raise_result(PyObject *filename, vl53l8cx_result result);
 PyObject *vl53l8cx_sensor_type_new(PyObject *module);
 PyObject *vl53l8cx_native_open(PyTypeObject *type, PyObject *filename,
                                const vl53l8cx_endpoint *endpoint,
-                               const vl53l8cx_pins *pins);
+                               const vl53l8cx_pins *pins, uint32_t target_slots);
 
 #endif

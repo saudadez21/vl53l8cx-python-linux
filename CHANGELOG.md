@@ -4,8 +4,8 @@
 
 - VL53L8CX detection and 4x4 or 8x8 ranging over Linux I2C and SPI.
 - Eight selectable ranging outputs and sensor temperature in each frame.
-- The index for `frame.distance_mm` and `frame.target_status` changed from
-  `[zone]` to `[zone][0]`. `frame.target_count` still uses `[zone]`.
+- One to four target slots per zone via `VL53L8CX.open(device, target_slots=...)`.
+  Target fields use `[zone][slot]`. `frame.target_count` uses `[zone]`.
 - Autonomous and continuous modes with configurable target order and sharpener.
   Autonomous mode also supports adjustable integration time.
 - CPython 3.13+ support and command-line examples for both interfaces.

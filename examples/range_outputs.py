@@ -46,6 +46,9 @@ def main() -> None:
     assert frame.range_sigma_mm is not None
     print(f"Silicon temperature: {frame.silicon_temperature_c} C")
     for zone, count in enumerate(frame.target_count):
+        if count == 0:
+            print(f"zone {zone:2}: targets=0")
+            continue
         print(
             f"zone {zone:2}: {frame.distance_mm[zone][0]:4} mm  "
             f"status={frame.target_status[zone][0]:3}  targets={count}  "

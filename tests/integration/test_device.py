@@ -39,7 +39,7 @@ def test_open_and_probe_share_bus_options(
     assert VL53L8CX.probe(device, bus=bus) is True
     backend.probe.assert_called_once_with(device, kind, option)
     with VL53L8CX.open(device, bus=bus):
-        backend.open.assert_called_once_with(device, kind, option)
+        backend.open.assert_called_once_with(device, kind, option, 1)
 
     backend.open.return_value.close.assert_called_once_with()
 
@@ -54,7 +54,7 @@ def test_open_and_probe_use_class_default(monkeypatch: pytest.MonkeyPatch) -> No
     VL53L8CX.probe("adapter")
     backend.probe.assert_called_once_with("adapter", "i2c", 0x29)
     SPIByDefault.open("adapter")
-    backend.open.assert_called_once_with("adapter", "spi", 2_000_000)
+    backend.open.assert_called_once_with("adapter", "spi", 2_000_000, 1)
 
     backend.reset_mock()
     SPIByDefault.probe("adapter", bus=I2C(0x2A))
@@ -70,9 +70,11 @@ def test_optional_pins_and_controls_reach_native_session(
     chip = Path("/dev/gpiochip0")
     pins = Pins(interrupt=GPIOLine(chip, 33), sync=GPIOLine(chip, 37))
 
-    with VL53L8CX.open("/dev/spidev1.0", bus=SPI(), pins=pins) as sensor:
+    with VL53L8CX.open(
+        "/dev/spidev1.0", bus=SPI(), pins=pins, target_slots=4
+    ) as sensor:
         backend.open.assert_called_once_with(
-            "/dev/spidev1.0", "spi", 2_000_000, (chip, 33), (chip, 37), None
+            "/dev/spidev1.0", "spi", 2_000_000, 4, (chip, 33), (chip, 37), None
         )
         config = RangingConfig(
             grid_size=8,
@@ -171,6 +173,21 @@ def test_requires_target_order(order) -> None:
 @pytest.fixture(params=[I2C(), SPI()], ids=["i2c", "spi"])
 def bus(request: pytest.FixtureRequest) -> I2C | SPI:
     return request.param
+
+
+@pytest.mark.parametrize("slots", [-1, 0, 5, 257, 1 << 80])
+def test_rejects_slot_count_before_gpio_or_bus_access(
+    bus: I2C | SPI, slots: int
+) -> None:
+    pins = Pins(interrupt=GPIOLine("/dev/missing-gpio", 0))
+    with pytest.raises(ValueError, match="target_slots"):
+        VL53L8CX.open("/dev/missing", bus=bus, pins=pins, target_slots=slots)
+
+
+@pytest.mark.parametrize("slots", [True, False, 1.0, "2", None])
+def test_rejects_invalid_slot_type(bus: I2C | SPI, slots) -> None:
+    with pytest.raises(TypeError):
+        VL53L8CX.open("/dev/missing", bus=bus, target_slots=slots)
 
 
 @pytest.fixture(params=["open", "probe"])

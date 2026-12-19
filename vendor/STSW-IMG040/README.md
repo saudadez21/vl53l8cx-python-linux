@@ -29,6 +29,10 @@ git apply --whitespace=nowarn /path/to/linux-uld.patch
 - Stop reports `VL53L8CX_STATUS_TIMEOUT_ERROR` after exhausting the polling
   limit and `VL53L8CX_MCU_ERROR` for an unexpected MCU acknowledgement.
 - In externally triggered mode, the platform pulses SYNC after the MCU stop request.
+- The ULD buffers hold four targets per zone. Initialization sets the output
+  slots per device and preserves the two internal targets used by ST's
+  one-slot configuration. The output list and decoder use the matching
+  single-target or multi-target block IDs from `inc/vl53l8cx_api.h`.
 - The [output table](../../native/outputs.c) supplies the block list, enable
   bits, and frame length for each ranging session. Target status also enables
   target count so empty zones report status `255`.
@@ -41,7 +45,7 @@ git apply --whitespace=nowarn /path/to/linux-uld.patch
 
 | Patched file         | SHA-256                                                            |
 | -------------------- | ------------------------------------------------------------------ |
-| `src/vl53l8cx_api.c` | `bf16c7cdcb58121f37ad739c233351c3536df5d879cf91041b6b7b21395aad7c` |
+| `src/vl53l8cx_api.c` | `93ba34ec2f939a8b4d736bdd191d6ff476195ffdc167258cf028cd705b2abe33` |
 
 Redistribution terms are in the [ST license](LICENSE-SLA0103.txt) and the
 [upstream component notice](LICENSE.txt).

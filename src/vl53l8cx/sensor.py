@@ -122,7 +122,7 @@ class RangingFrame:
 
     Attributes:
         grid_size: Number of zones per side.
-        target_slots: Result slots per zone, currently one.
+        target_slots: Number of result slots per zone, from 1 through 4.
         silicon_temperature_c: Sensor temperature in degrees Celsius.
         distance_mm: Distance in millimeters by zone and slot.
         target_status: ST status code by zone and slot.
@@ -181,6 +181,7 @@ class VL53L8CX:
         *,
         bus: I2C | SPI | None = None,
         pins: Pins | None = None,
+        target_slots: int = 1,
     ) -> Self:
         """Open the device, verify its identity, and load the sensor firmware.
 
@@ -188,24 +189,29 @@ class VL53L8CX:
             device: Linux I2C adapter or spidev device path.
             bus: I2C or SPI settings. None uses the class default, I2C().
             pins: Optional Linux GPIO lines held until the session closes.
+            target_slots: Result slots per zone (1 to 4). Reopen the device
+                to change this setting.
 
         Returns:
             An initialized session with ranging stopped.
 
         Raises:
-            ValueError: The I2C address or SPI clock speed is out of range.
+            TypeError: The bus, pins, or slot count has the wrong type.
+            ValueError: The I2C address, SPI clock speed, or slot count is
+                out of range.
             OSError: Opening the device, requesting a line, or initializing
                 the sensor failed.
         """
         bus_args = cls._bus_args(bus)
         if pins is None:
-            return cls(_session=_native.open(device, *bus_args))
+            return cls(_session=_native.open(device, *bus_args, target_slots))
         if not isinstance(pins, Pins):
             raise TypeError("pins must be a Pins configuration")
         return cls(
             _session=_native.open(
                 device,
                 *bus_args,
+                target_slots,
                 _pin_arg(pins.interrupt, "interrupt"),
                 _pin_arg(pins.sync, "sync"),
                 _pin_arg(pins.lp, "lp"),

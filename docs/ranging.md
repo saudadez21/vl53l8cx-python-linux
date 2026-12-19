@@ -3,7 +3,8 @@
 ## Start ranging
 
 These examples use the [Cubie A7S device paths](hardware/cubie-a7s.md#enable-the-interface).
-Each command prints one 4×4 frame (16 zones).
+Both scripts print the second frame (4x4 by default).
+To keep reading frames, [call `read()` in a loop](#read-repeatedly).
 
 | Interface                    | Command                                       |
 | ---------------------------- | --------------------------------------------- |
@@ -15,15 +16,15 @@ the SPI clock in hertz.
 
 ### Why skip the first frame?
 
-The first frame after `start()` often contains zones with status `6`.
-The sensor has not yet checked for wraparound, which can make a distant
-target appear closer than it is.
+The single-frame examples call `read()` twice because the first frame after
+`start()` often contains zones with status `6`. The sensor has not yet checked
+for wraparound, which can make a distant target appear closer than it is.
 
 ## Interpret a frame
 
-Each line describes one zone. In a `RangingFrame`, zone values use
-`[zone]` and target values use `[zone][slot]`. Each zone has one result
-slot (`0`), even when the sensor detects several targets.
+In a `RangingFrame`, zone values use `[zone]` and target values use
+`[zone][slot]`. Each [slot](#multiple-targets-per-zone) holds one target's
+measurements. By default, the target with the strongest signal is in slot `0`.
 
 | Example output | Python field                | Meaning                                       |
 | -------------- | --------------------------- | --------------------------------------------- |
@@ -32,20 +33,18 @@ slot (`0`), even when the sensor detects several targets.
 | `status=  5`   | `frame.target_status[1][0]` | Whether the distance is reliable               |
 | `targets=1`    | `frame.target_count[1]`     | Number of targets detected in this zone        |
 
-By default the sensor selects the strongest return. To select
-the nearest target, set [`target_order`](#ranging-configuration) to
-`TargetOrder.CLOSEST`.
+For a conservative filter, use only distances with status `5`.
 
 | Status | How to use the result |
 | ------ | --------------------- |
 | `4`    | The target failed a consistency check. Discard this distance. |
 | `5`    | The distance is valid. |
-| `6`    | The sensor skipped its [wraparound check](#why-skip-the-first-frame). [Call `read()` again](#read-repeatedly) without restarting. |
+| `6`    | The sensor skipped its [wraparound check](#why-skip-the-first-frame). Check the next frame without restarting ranging. |
 | `9`    | A large pulse may combine multiple targets. Treat the distance with less confidence. |
 | `13`   | The sensor detected a target but the data is inconsistent. Discard this distance. |
-| `255`  | No target detected (`target_count[zone]` is zero when selected). Ignore the distance. |
+| `255`  | No target in this slot. Ignore the distance. |
 
-For output definitions and the full list of statuses, see
+For output definitions and additional status codes, see
 [ST UM3109, Tables 3 and 4](https://www.st.com/content/st_com/en/technical-documents/UM3109.html).
 
 ### Where is zone 0?
@@ -54,7 +53,7 @@ The driver keeps ST's zone numbering. To match
 [ST UM3109, Figure 3](https://www.st.com/content/st_com/en/technical-documents/UM3109.html),
 face the sensor with the receiver (RX) on the left and the emitter (TX)
 on the right. The lens flips both axes, so zone 0 covers the **top
-right of the scene** in this 4×4 map.
+right of the scene** in this 4x4 map.
 
 ```text
  3   2   1   0
@@ -63,15 +62,15 @@ right of the scene** in this 4×4 map.
 15  14  13  12
 ```
 
-An 8×8 frame follows the same pattern with 64 zones. The map rotates
+An 8x8 frame follows the same pattern with 64 zones. The map rotates
 with the sensor. Move an object across the field of view to check the
 orientation of your setup.
 
 ## Read repeatedly
 
-With the default settings, open the sensor once and call `read()` for
-each new frame. The example prints one list per frame in zone order,
-with `None` for readings it skips. Press Ctrl+C to stop.
+Open the sensor once and call `read()` for each new frame. The example
+prints distances in millimeters in zone order, with `None` for any
+status other than `5`. Press Ctrl+C to stop.
 
 ```python
 from vl53l8cx import VL53L8CX
@@ -88,9 +87,8 @@ except KeyboardInterrupt:
     pass
 ```
 
-For SPI, import `SPI` too and use
-`VL53L8CX.open("/dev/spidev1.0", bus=SPI())`. The `with` block stops
-ranging and closes the device on exit.
+`open()` defaults to I2C at address `0x29`. For SPI, import `SPI` and use
+`VL53L8CX.open("/dev/spidev1.0", bus=SPI())`.
 
 By default `read()` polls for one second before raising `TimeoutError`.
 A bus transfer already in progress can take longer. Use `read(timeout=2.0)`
@@ -99,49 +97,106 @@ to allow more time, for example when sampling at 1 Hz. To check once, use
 
 ## Ranging configuration
 
-For more detail, use an 8×8 grid. For higher frame rates, use 4×4.
-This example requests 64 zones at 10 Hz over I2C.
+For more detail, use an 8x8 grid. For higher frame rates, use 4x4.
 
 ```sh
 python examples/range_i2c.py /dev/i2c-7 --grid-size 8 --frequency-hz 10
 ```
 
-`range_i2c.py` and `range_spi.py` also accept `--mode`, `--integration-time-ms`,
-and `--timeout` (seconds per frame, default 5). Run either with `--help` for
-all options.
+`range_i2c.py` and `range_spi.py` print one frame in either sensor mode
+(`--mode autonomous` by default or `--mode continuous`).
+
+Both scripts also accept `--integration-time-ms` and `--timeout` (seconds per
+frame, default 5). Run either with `--help` for all options.
 
 In Python, pass a `RangingConfig` to `sensor.start()`. Call `stop()` before
 starting again with different settings.
 
 ```python
-from vl53l8cx import SPI, VL53L8CX, RangingConfig, RangingMode, TargetOrder
+from vl53l8cx import VL53L8CX, RangingConfig
 
-config = RangingConfig(
-    grid_size=8,
-    frequency_hz=10,
-    mode=RangingMode.CONTINUOUS,
-    target_order=TargetOrder.CLOSEST,
-)
-with VL53L8CX.open("/dev/spidev1.0", bus=SPI()) as sensor:
+config = RangingConfig(grid_size=8, frequency_hz=10)
+
+with VL53L8CX.open("/dev/i2c-7") as sensor:
     sensor.start(config)
     sensor.read()  # Skip the first frame.
     frame = sensor.read()
+
+print(f"Received a frame with {frame.grid_size}x{frame.grid_size} zones")
 ```
 
 | Setting               | Default                  | Options and limits |
 | --------------------- | ------------------------ | ------------------ |
 | `grid_size`           | `4`                      | `4` or `8` zones per side |
-| `frequency_hz`        | `5`                      | 1 to 60 Hz for 4×4, 1 to 15 Hz for 8×8 |
+| `frequency_hz`        | `5`                      | 1 to 60 Hz for 4x4, 1 to 15 Hz for 8x8 |
 | `mode`                | `RangingMode.AUTONOMOUS` | `RangingMode.CONTINUOUS` keeps the emitter on throughout ranging |
 | `integration_time_ms` | `None`                   | Autonomous only, 2 to 1000 ms per window. `None` uses 10 ms |
-| `target_order`        | `TargetOrder.STRONGEST`  | `TargetOrder.CLOSEST` selects the nearest target in each zone |
+| `target_order`        | `TargetOrder.STRONGEST`  | `TargetOrder.CLOSEST` reports the nearest target first in each zone |
 | `sharpener_percent`   | `None`                   | Glare suppression from 0 to 99 percent. `None` uses the firmware default |
 | `external_sync`       | `False`                  | `True` requires autonomous mode and a [SYNC GPIO](gpio.md#trigger-a-frame-with-sync) |
 | `outputs`             | `Output.DEFAULT`         | One or more [output fields](#select-output-fields) |
 
-Autonomous mode uses one integration window per 4×4 frame and four per 8×8
+Autonomous mode uses one integration window per 4x4 frame and four per 8x8
 frame. If integration and processing exceed the requested frame period, the
 sensor lowers the frame rate.
+
+## Multiple targets per zone
+
+`VL53L8CX.open()` defaults to one slot per zone.
+[`range_multi_target.py`](../examples/range_multi_target.py) requests two
+(`--target-slots 2`).
+
+```sh
+python examples/range_multi_target.py /dev/i2c-7 --bus i2c
+python examples/range_multi_target.py /dev/spidev1.0 --bus spi
+```
+
+The first two zones might look like this.
+
+```text
+zone  0: targets=1
+  slot 0: 528 mm
+zone  1: targets=2
+  slot 0: 1250 mm
+  slot 1: 320 mm
+```
+
+In zone 1, the farther target appears first because its signal is stronger.
+Use `--target-order closest` to report the nearest target first.
+The script prints a distance for [status `5`](#interpret-a-frame) and the
+status code for other readings.
+
+[ST UM3109, section 4.10](https://www.st.com/content/st_com/en/technical-documents/UM3109.html)
+specifies a minimum separation of 600 mm in range to distinguish two
+targets in the same zone.
+
+In Python, pass `target_slots` (1 to 4) to `VL53L8CX.open()`.
+Close and reopen the sensor to change the slot count.
+
+A zone may have fewer targets than the configured number of slots.
+Ignore unused slots even if their status is `5`.
+
+```python
+from vl53l8cx import VL53L8CX
+
+with VL53L8CX.open("/dev/i2c-7", target_slots=2) as sensor:
+    sensor.start()
+    sensor.read()  # Skip the first frame.
+    frame = sensor.read()
+
+for zone, count in enumerate(frame.target_count):
+    print(f"zone {zone:2}: targets={count}")
+    for slot in range(min(count, frame.target_slots)):
+        status = frame.target_status[zone][slot]
+        if status == 5:
+            print(f"  slot {slot}: {frame.distance_mm[zone][slot]} mm")
+        else:
+            print(f"  slot {slot}: status={status}")
+```
+
+At 400 kHz, I2C cannot sustain 15 Hz with an 8x8 grid, four slots per
+zone, and [all output fields](#select-output-fields). Reduce the frame
+rate, slot count, or number of output fields.
 
 ## Select output fields
 
@@ -181,8 +236,9 @@ Zone 0: 512 mm, signal=376 kcps/SPAD, sigma=2 mm
 Zone 1: 527 mm, signal=240 kcps/SPAD, sigma=2 mm
 ```
 
-The [command-line example](../examples/range_outputs.py) prints the chip
-temperature and all five fields for each zone.
+[`range_outputs.py`](../examples/range_outputs.py) prints the chip temperature
+and all five selected fields for each zone with a detected target,
+regardless of the [status code](#interpret-a-frame).
 
 ```sh
 python examples/range_outputs.py /dev/i2c-7 --bus i2c
@@ -192,7 +248,7 @@ python examples/range_outputs.py /dev/spidev1.0 --bus spi
 ### Output fields and units
 
 Unselected fields are `None`. Every frame includes `grid_size`,
-`target_slots` (1), and `silicon_temperature_c` in degrees Celsius.
+`target_slots`, and `silicon_temperature_c` in degrees Celsius.
 Selecting fewer fields can reduce the amount of data transferred per frame.
 
 A SPAD is a light detector in the sensor. The unit kcps means thousands
@@ -202,9 +258,9 @@ of counts per second.
 | ---- | ----------- | ----------- |
 | `Output.DISTANCE` | `distance_mm[zone][slot]` | Distance in mm |
 | `Output.TARGET_STATUS` | `target_status[zone][slot]` | [Status code](#interpret-a-frame) used to check whether the distance is valid |
-| `Output.TARGET_COUNT` | `target_count[zone]` | Detected targets |
+| `Output.TARGET_COUNT` | `target_count[zone]` | Number of detected targets, used to identify [occupied slots](#multiple-targets-per-zone) |
 | `Output.AMBIENT_PER_SPAD` | `ambient_per_spad_kcps[zone]` | Background light level in kcps per SPAD |
-| `Output.SPADS_ENABLED` | `spads_enabled[zone]` | Raw enabled-SPAD value reported by the ULD |
+| `Output.SPADS_ENABLED` | `spads_enabled[zone]` | Raw enabled-SPAD value reported by the ULD. Distant or less reflective targets typically require more SPADs. |
 | `Output.SIGNAL_PER_SPAD` | `signal_per_spad_kcps[zone][slot]` | Strength of the reflected signal in kcps per SPAD |
 | `Output.RANGE_SIGMA` | `range_sigma_mm[zone][slot]` | Estimated distance uncertainty in mm. Lower values indicate less noise |
 | `Output.REFLECTANCE` | `reflectance_percent[zone][slot]` | Estimated target reflectance in percent |

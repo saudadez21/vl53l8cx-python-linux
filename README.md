@@ -1,9 +1,11 @@
 # vl53l8cx-python-linux
 
 This Python driver reads the ST VL53L8CX time-of-flight sensor over I2C
-or SPI on Linux. Each measurement produces a *frame* containing a 4×4 or
-8×8 grid of zones. By default, each zone reports a distance in millimeters,
-a target status, and a target count.
+or SPI on Linux.
+
+The sensor divides its field of view into a 4x4 or 8x8 grid of *zones*.
+By default, each *frame* reports the distance in millimeters, target
+status, and target count for every zone.
 
 ## Requirements and support
 
@@ -22,13 +24,17 @@ To build from source on Debian 13, install the prerequisites first.
 sudo apt install git build-essential python3-dev python3-venv
 ```
 
-Check that `python3 --version` reports 3.13 or newer. If you already have
-the source, start in the directory containing `pyproject.toml` and skip
-the first two commands.
+Check that `python3 --version` reports 3.13 or newer. If you don't
+already have the source, clone the repository.
 
 ```sh
 git clone https://github.com/saudadez21/vl53l8cx-python-linux.git
 cd vl53l8cx-python-linux
+```
+
+From the repository root, create a virtual environment and install the driver.
+
+```sh
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install .
@@ -39,23 +45,24 @@ run `. .venv/bin/activate` again.
 
 ## Check the connection
 
-Choose the command for your interface. Replace both occurrences of the
-example device path with [the path for your bus](docs/hardware.md).
+Choose your interface and set `device` to [the path for your bus](docs/hardware.md).
 
 **I2C**
 
 ```sh
-python examples/probe_i2c.py /dev/i2c-7 && python examples/range_i2c.py /dev/i2c-7
+device=/dev/i2c-7
+python examples/probe_i2c.py "$device" && python examples/range_i2c.py "$device"
 ```
 
 **SPI**
 
 ```sh
-python examples/probe_spi.py /dev/spidev1.0 && python examples/range_spi.py /dev/spidev1.0
+device=/dev/spidev1.0
+python examples/probe_spi.py "$device" && python examples/range_spi.py "$device"
 ```
 
 On success, the probe prints `VL53L8CX detected` and the ranging script
-prints a 4×4 frame (16 zones). Here is an excerpt from an I2C run.
+prints a 4x4 frame (16 zones). Here is an excerpt from an I2C run.
 
 ```text
 zone  0:  515 mm  status=  5  targets=1
@@ -66,10 +73,13 @@ zone 15:   22 mm  status=  4  targets=1
 ```
 
 Zone 1 reports a valid distance of 528 mm (`status=5`). Zone 15 also
-detected a target, but its reading failed a consistency check (`status=4`).
-Ignore the reported 22 mm. See [how to interpret a frame](docs/ranging.md#interpret-a-frame).
+detected a target, but its reading failed a consistency check
+([`status=4`](docs/ranging.md#interpret-a-frame)). Ignore the reported 22 mm.
 
 ## Read a distance frame
+
+This example [skips the first frame](docs/ranging.md#why-skip-the-first-frame)
+and reads the target with the strongest signal in each zone (`[zone][0]`).
 
 ```python
 from vl53l8cx import I2C, SPI, VL53L8CX
@@ -90,17 +100,14 @@ for zone in range(frame.grid_size**2):
         print(f"Zone {zone}: status {status}")
 ```
 
-[Why skip the first frame?](docs/ranging.md#why-skip-the-first-frame)
-
-The default rate is 5 Hz. Each `read()` returns one frame with one
-target slot per zone. The second index, `[0]`, selects that slot.
-[To read more frames](docs/ranging.md#read-repeatedly), call `read()`
-again inside the `with` block. Exiting the block stops ranging and
-closes the device.
+The default rate is 5 Hz. To [read more frames](docs/ranging.md#read-repeatedly),
+call `read()` again inside the `with` block. Exiting the block stops ranging
+and closes the device.
 
 ## Documentation
 
 - [Zone map, status codes, repeated reads, and settings](docs/ranging.md)
+- [Read up to four targets per zone](docs/ranging.md#multiple-targets-per-zone)
 - [Select output fields](docs/ranging.md#select-output-fields)
 - [Troubleshooting](docs/hardware.md#troubleshooting)
 - [Changing the I2C address](docs/hardware.md#change-the-i2c-address)

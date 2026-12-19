@@ -8,34 +8,35 @@ Debian 13 (aarch64), Radxa Linux 6.6, and CPython 3.13.5.
 | I2C       | TWI7       | 400 kHz | `sun60iw2p1-twi7.dtbo`        |
 | SPI       | SPI1 CS0   | 2 MHz   | `sun60iw2p1-spi1-spidev.dtbo` |
 
-Both buses passed detection, 4×4 and 8×8 ranging at 5 Hz, and a frame read
+Both buses passed detection, 4x4 and 8x8 ranging at 5 Hz, and a frame read
 after closing and reopening the device.
 
 ## Polling throughput
 
-Each run used the default distance, target status, and target count
-outputs and lasted 120 seconds after five warm-up frames. The test counted
-read errors and continued polling. The delivered rate counts only frames
-received by Python.
+Each run used one target slot per zone and the
+[default output fields](ranging.md#select-output-fields).
+Measurements lasted 120 seconds after five warm-up frames. The test
+counted read errors and continued polling. The delivered rate counts
+only frames received by Python.
 
 | Interface | Resolution | Configured rate | Frames received | Delivered frames/s | Read errors |
 | --------- | ---------- | --------------: | --------------: | -----------------: | ----------: |
-| I2C       | 4×4        |            5 Hz |             611 |               5.09 |           0 |
-| I2C       | 4×4        |           15 Hz |           1,795 |              14.96 |           0 |
-| I2C       | 4×4        |           30 Hz |           3,484 |              29.03 |           0 |
-| I2C       | 4×4        |           45 Hz |           5,366 |              44.71 |           0 |
-| I2C       | 4×4        |           60 Hz |           6,794 |              56.61 |           0 |
-| I2C       | 8×8        |            5 Hz |             610 |               5.08 |           0 |
-| I2C       | 8×8        |           10 Hz |           1,207 |              10.05 |           0 |
-| I2C       | 8×8        |           15 Hz |           1,790 |              14.91 |           0 |
-| SPI       | 4×4        |            5 Hz |             612 |               5.10 |           1 |
-| SPI       | 4×4        |           15 Hz |           1,794 |              14.95 |           5 |
-| SPI       | 4×4        |           30 Hz |           3,576 |              29.80 |           8 |
-| SPI       | 4×4        |           45 Hz |           5,281 |              44.00 |           1 |
-| SPI       | 4×4        |           60 Hz |           6,858 |              57.15 |           9 |
-| SPI       | 8×8        |            5 Hz |             611 |               5.08 |           1 |
-| SPI       | 8×8        |           10 Hz |           1,207 |              10.05 |           1 |
-| SPI       | 8×8        |           15 Hz |           1,789 |              14.90 |           1 |
+| I2C       | 4x4        |            5 Hz |             611 |               5.09 |           0 |
+| I2C       | 4x4        |           15 Hz |           1,795 |              14.96 |           0 |
+| I2C       | 4x4        |           30 Hz |           3,484 |              29.03 |           0 |
+| I2C       | 4x4        |           45 Hz |           5,366 |              44.71 |           0 |
+| I2C       | 4x4        |           60 Hz |           6,794 |              56.61 |           0 |
+| I2C       | 8x8        |            5 Hz |             610 |               5.08 |           0 |
+| I2C       | 8x8        |           10 Hz |           1,207 |              10.05 |           0 |
+| I2C       | 8x8        |           15 Hz |           1,790 |              14.91 |           0 |
+| SPI       | 4x4        |            5 Hz |             612 |               5.10 |           1 |
+| SPI       | 4x4        |           15 Hz |           1,794 |              14.95 |           5 |
+| SPI       | 4x4        |           30 Hz |           3,576 |              29.80 |           8 |
+| SPI       | 4x4        |           45 Hz |           5,281 |              44.00 |           1 |
+| SPI       | 4x4        |           60 Hz |           6,858 |              57.15 |           9 |
+| SPI       | 8x8        |            5 Hz |             611 |               5.08 |           1 |
+| SPI       | 8x8        |           10 Hz |           1,207 |              10.05 |           1 |
+| SPI       | 8x8        |           15 Hz |           1,789 |              14.90 |           1 |
 
 Every SPI run in the table had at least one read error. The cause is
 still unknown.
@@ -64,10 +65,10 @@ back to `0x29`.
 
 Connect the [auxiliary GPIO lines](hardware/cubie-a7s.md#auxiliary-gpio-on-the-30-pin-header)
 and complete the [development setup](packaging.md#development-setup).
-Run the commands from the repository root. The INT edge test uses
-`gpiomon` from libgpiod v2.
+Run the commands from the repository root. Pytest skips the INT edge
+test if `gpiomon` from libgpiod v2 is unavailable.
 
-Both buses showed INT falling edges and returned 4×4 and 8×8 frames
+Both buses showed INT falling edges and returned 4x4 and 8x8 frames
 with INT. With the sensor configured for 5 Hz, each SYNC pulse produced
 one frame.
 
@@ -80,7 +81,7 @@ VL53L8CX_I2C_DEVICE=/dev/i2c-7 \
 VL53L8CX_INT_CHIP=/dev/gpiochip0 VL53L8CX_INT_OFFSET=33 \
 VL53L8CX_SYNC_CHIP=/dev/gpiochip0 VL53L8CX_SYNC_OFFSET=37 \
 VL53L8CX_LP_CHIP=/dev/gpiochip0 VL53L8CX_LP_OFFSET=312 \
-python -m pytest -m hardware tests/hardware/test_hardware.py
+python -m pytest -rs -m hardware tests/hardware/test_hardware.py
 ```
 
 LP low disabled I2C communication. LP high restored ranging.
@@ -93,5 +94,5 @@ The SPI tests use INT and SYNC.
 VL53L8CX_SPI_DEVICE=/dev/spidev1.0 \
 VL53L8CX_INT_CHIP=/dev/gpiochip0 VL53L8CX_INT_OFFSET=33 \
 VL53L8CX_SYNC_CHIP=/dev/gpiochip0 VL53L8CX_SYNC_OFFSET=37 \
-python -m pytest -m hardware tests/hardware/test_hardware.py
+python -m pytest -rs -m hardware tests/hardware/test_hardware.py
 ```

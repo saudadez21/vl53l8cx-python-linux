@@ -7,7 +7,8 @@
 
 #define VL53L8CX_SPI_MAX_SPEED_HZ 3000000U
 
-#define VL53L8CX_NB_TARGET_PER_ZONE 1U
+/* ULD buffer capacity. The active slot count belongs to each open device. */
+#define VL53L8CX_NB_TARGET_PER_ZONE 4U
 #define VL53L8CX_DISABLE_MOTION_INDICATOR
 
 typedef struct vl53l8cx_platform VL53L8CX_Platform;
@@ -30,6 +31,7 @@ struct vl53l8cx_platform {
     uint16_t address;
     /* Requested fields, excluding mandatory and implicit firmware blocks. */
     uint32_t outputs;
+    uint8_t target_slots;
     /* Zone count negotiated by the ULD when ranging starts. */
     uint8_t ranging_resolution;
     int sync_fd;

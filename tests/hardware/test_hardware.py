@@ -16,7 +16,9 @@ from vl53l8cx import (
     Output,
     Pins,
     RangingConfig,
+    RangingFrame,
     RangingMode,
+    TargetOrder,
 )
 
 pytestmark = pytest.mark.hardware
@@ -105,41 +107,60 @@ def test_switch_grid_and_reopen(connection: tuple[str, I2C | SPI]) -> None:
     assert set(os.listdir("/proc/self/fd")) == before
 
 
-def test_select_outputs_and_restore_defaults(connection: tuple[str, I2C | SPI]) -> None:
+def _check_all_outputs(frame: RangingFrame, grid_size: int, slots: int) -> None:
+    assert frame.grid_size == grid_size and frame.target_slots == slots
+    for values in (
+        frame.target_count,
+        frame.ambient_per_spad_kcps,
+        frame.spads_enabled,
+    ):
+        assert values is not None and len(values) == grid_size**2
+    for targets in (
+        frame.distance_mm,
+        frame.target_status,
+        frame.signal_per_spad_kcps,
+        frame.range_sigma_mm,
+        frame.reflectance_percent,
+    ):
+        assert targets is not None and len(targets) == grid_size**2
+        assert all(len(row) == slots for row in targets)
+    assert frame.target_count is not None and frame.target_status is not None
+    for zone, count in enumerate(frame.target_count):
+        if count == 0:
+            assert frame.target_status[zone] == (255,) * slots
+
+
+@pytest.mark.parametrize("slots", [1, 2, 3, 4])
+def test_select_outputs_and_restore_defaults(
+    connection: tuple[str, I2C | SPI], slots: int
+) -> None:
     device, bus = connection
-    with VL53L8CX.open(device, bus=bus) as sensor:
+    with VL53L8CX.open(device, bus=bus, target_slots=slots) as sensor:
         for grid_size in (4, 8):
-            sensor.start(RangingConfig(grid_size=grid_size, outputs=Output.ALL))
-            frame = sensor.read(timeout=2.0)
-            for values in (
-                frame.target_count,
-                frame.ambient_per_spad_kcps,
-                frame.spads_enabled,
-            ):
-                assert values is not None and len(values) == grid_size**2
-            for targets in (
-                frame.distance_mm,
-                frame.target_status,
-                frame.signal_per_spad_kcps,
-                frame.range_sigma_mm,
-                frame.reflectance_percent,
-            ):
-                assert targets is not None and len(targets) == grid_size**2
-                assert all(len(slots) == 1 for slots in targets)
-            sensor.stop()
+            for order in TargetOrder:
+                config = RangingConfig(
+                    grid_size=grid_size, target_order=order, outputs=Output.ALL
+                )
+                sensor.start(config)
+                sensor.read(timeout=2.0)
+                _check_all_outputs(sensor.read(timeout=2.0), grid_size, slots)
+                sensor.stop()
 
             sensor.start(
                 RangingConfig(grid_size=grid_size, outputs=Output.TARGET_STATUS)
             )
             frame = sensor.read(timeout=2.0)
-            assert frame.grid_size == grid_size
+            assert frame.grid_size == grid_size and frame.target_slots == slots
             assert frame.target_status is not None
+            assert all(len(row) == slots for row in frame.target_status)
             assert frame.target_count is None and frame.distance_mm is None
             sensor.stop()
 
         sensor.start()
         frame = sensor.read(timeout=2.0)
-        assert frame.grid_size == 4 and frame.distance_mm is not None
+        assert frame.grid_size == 4 and frame.target_slots == slots
+        assert frame.distance_mm is not None
+        assert all(len(row) == slots for row in frame.distance_mm)
         assert frame.target_count is not None and frame.target_status is not None
         assert frame.ambient_per_spad_kcps is None
 
