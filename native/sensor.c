@@ -75,7 +75,7 @@ static int config_uint32(PyObject *config, const char *name, uint32_t *value,
     if (present != NULL) {
         *present = !omitted;
     }
-    int ok = omitted || vl53l8cx_parse_uint32(field, value);
+    int ok = omitted || vl53l8cx_parse_uint32(field, name, value);
     Py_DECREF(field);
     return ok;
 }
@@ -90,6 +90,9 @@ static PyObject *sensor_start(PyObject *object, PyObject *config)
         !config_uint32(config, "integration_time_ms", &settings.integration_time_ms,
                        &settings.has_integration_time) ||
         !config_uint32(config, "target_order", &settings.target_order, NULL) ||
+        !config_uint32(config, "xtalk_margin_kcps_per_spad",
+                       &settings.xtalk_margin_kcps_per_spad, NULL) ||
+        !config_uint32(config, "vhv_repeat_count", &settings.vhv_repeat_count, NULL) ||
         !config_uint32(config, "outputs", &settings.outputs, NULL) ||
         !config_uint32(config, "sharpener_percent", &settings.sharpener_percent,
                        &settings.has_sharpener)) {
@@ -306,6 +309,65 @@ static PyObject *sensor_wake(PyObject *object, PyObject *unused)
     return sensor_set_sleep(object, false);
 }
 
+static PyObject *sensor_calibrate_xtalk(PyObject *object, PyObject *args)
+{
+    sensor_object *self = (sensor_object *)object;
+    PyObject *distance, *reflectance, *count;
+    uint32_t distance_mm, reflectance_percent, samples;
+    if (!PyArg_ParseTuple(args, "OOO:calibrate_xtalk", &distance, &reflectance,
+                          &count) ||
+        !vl53l8cx_parse_uint32(distance, "distance_mm", &distance_mm) ||
+        !vl53l8cx_parse_uint32(reflectance, "reflectance_percent",
+                               &reflectance_percent) ||
+        !vl53l8cx_parse_uint32(count, "samples", &samples)) {
+        return NULL;
+    }
+
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_calibrate_xtalk(self->sensor, distance_mm,
+                                                 reflectance_percent, samples);
+    Py_END_ALLOW_THREADS
+    return command_result(self, result);
+}
+
+static PyObject *sensor_get_xtalk_calibration(PyObject *object, PyObject *unused)
+{
+    (void)unused;
+    sensor_object *self = (sensor_object *)object;
+    uint8_t data[VL53L8CX_XTALK_BUFFER_SIZE];
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_get_xtalk_calibration(self->sensor, data);
+    Py_END_ALLOW_THREADS
+    if (PyErr_CheckSignals() < 0) {
+        return NULL;
+    }
+    if (result.code != VL53L8CX_OK) {
+        return vl53l8cx_raise_result(self->filename, result);
+    }
+    return PyBytes_FromStringAndSize((const char *)data, sizeof(data));
+}
+
+static PyObject *sensor_set_xtalk_calibration(PyObject *object, PyObject *value)
+{
+    sensor_object *self = (sensor_object *)object;
+    if (!PyBytes_Check(value)) {
+        return PyErr_Format(PyExc_TypeError, "xtalk calibration data must be bytes");
+    }
+    if (PyBytes_GET_SIZE(value) != VL53L8CX_XTALK_BUFFER_SIZE) {
+        return PyErr_Format(PyExc_ValueError, "xtalk calibration requires %u bytes",
+                            (unsigned int)VL53L8CX_XTALK_BUFFER_SIZE);
+    }
+
+    const uint8_t *data = (const uint8_t *)PyBytes_AS_STRING(value);
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_set_xtalk_calibration(self->sensor, data);
+    Py_END_ALLOW_THREADS
+    return command_result(self, result);
+}
+
 static PyObject *sensor_set_lp(PyObject *object, PyObject *enabled_arg)
 {
     sensor_object *self = (sensor_object *)object;
@@ -326,7 +388,7 @@ static PyObject *sensor_set_i2c_address(PyObject *object, PyObject *address_arg)
 {
     sensor_object *self = (sensor_object *)object;
     uint32_t address;
-    if (!vl53l8cx_parse_uint32(address_arg, &address)) {
+    if (!vl53l8cx_parse_uint32(address_arg, "address", &address)) {
         return NULL;
     }
 
@@ -378,6 +440,12 @@ static PyMethodDef sensor_methods[] = {
     {"trigger", sensor_trigger, METH_NOARGS, "Pulse the configured SYNC line."},
     {"sleep", sensor_sleep, METH_NOARGS, "Enter sleep with firmware retained."},
     {"wake", sensor_wake, METH_NOARGS, "Wake the sensor without starting ranging."},
+    {"calibrate_xtalk", sensor_calibrate_xtalk, METH_VARARGS,
+     "Calibrate crosstalk against a known target."},
+    {"get_xtalk_calibration", sensor_get_xtalk_calibration, METH_NOARGS,
+     "Read the sensor's crosstalk calibration."},
+    {"set_xtalk_calibration", sensor_set_xtalk_calibration, METH_O,
+     "Restore a saved crosstalk calibration."},
     {"set_lp", sensor_set_lp, METH_O, "Set the state of the configured LP line."},
     {"set_i2c_address", sensor_set_i2c_address, METH_O,
      "Change the sensor's 7-bit I2C address."},

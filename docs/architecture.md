@@ -5,7 +5,7 @@
 | Python API                 | Connection settings, default bus, `RangingConfig`, context management, immutable frames |
 | CPython extension          | Argument and result conversion, exception translation, GIL release during device I/O |
 | C session                  | Device lifetime, configuration, synchronization, and error recovery |
-| ST Ultra Lite Driver (ULD) | Sensor detection, firmware initialization, ranging, and frame decoding |
+| ST Ultra Lite Driver (ULD) | Sensor detection, firmware initialization, crosstalk calibration, ranging, and frame decoding |
 | Linux platform             | ULD register hooks, I2C and SPI transfers, and GPIO access |
 
 The C session builds independently of CPython. Setuptools links it with the
@@ -34,6 +34,10 @@ The ULD configures [target slots per zone](ranging.md#multiple-targets-per-zone)
 during initialization. The firmware uses separate block IDs for single-target
 and multi-target results. The slot count persists across `stop()` and `start()`.
 
+The [crosstalk plugin](calibration.md) temporarily switches to 8x8. The
+driver restores the session's target slots after loading the calibration
+profile and again after loading the default configuration.
+
 The session holds its bus descriptor and GPIO lines during sleep. A failed
 transition leaves the power state uncertain, so the session releases those
 resources and reports the original error.
@@ -42,8 +46,8 @@ The extension copies `RangingConfig` into a C struct before releasing the GIL.
 The session validates values before narrowing them to ULD argument widths.
 Each `start()` applies all settings, including defaults.
 
-The session mutex serializes [sleep and wake](ranging.md#sleep-and-wake)
-with ranging and GPIO operations. It protects the readiness check and
+The session mutex serializes calibration, [sleep and wake](ranging.md#sleep-and-wake),
+ranging, and GPIO operations. It protects the readiness check and
 frame read as a single operation. Between checks, readers wait outside the
 mutex for a timer or INT falling edge. A monotonic deadline bounds polling.
 A session generation counter prevents a pending read from consuming a frame

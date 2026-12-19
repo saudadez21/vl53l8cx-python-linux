@@ -27,7 +27,8 @@ hardware tests by default.
 
 Run the command for the connected bus. Tests for unconfigured buses
 and GPIO lines are skipped. `-rs` shows why each test was skipped.
-See [I2C address tests](validation.md#i2c-address-tests) and
+See [crosstalk tests](validation.md#crosstalk-calibration),
+[I2C address tests](validation.md#i2c-address-tests), and
 [GPIO tests](validation.md#optional-gpio-hardware-tests) for the additional
 environment variables.
 

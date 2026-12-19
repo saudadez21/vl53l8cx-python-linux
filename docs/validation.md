@@ -53,6 +53,27 @@ I2C and SPI each completed eight sleep and wake cycles with 4x4 and 8x8
 grids and one or four target slots per zone. After each wake, the test
 read three frames without reloading the firmware.
 
+## Crosstalk calibration
+
+On both I2C and SPI, the restore test exported the default calibration,
+reopened the sensor with four target slots, and read back all 776 bytes
+unchanged after restoring them. The sensor then ranged at 8x8 and 4x4.
+
+```sh
+VL53L8CX_I2C_DEVICE=/dev/i2c-7 python -m pytest -rs -m hardware -k restore_xtalk
+VL53L8CX_SPI_DEVICE=/dev/spidev1.0 python -m pytest -rs -m hardware -k restore_xtalk
+```
+
+Separate register checks on both buses confirmed the configured crosstalk
+margin and VHV repeat count. Calling `start()` without arguments restored
+the default margin of 50 kcps per SPAD and disabled periodic compensation.
+
+With a [full-field calibration target](calibration.md#crosstalk-calibration),
+set `VL53L8CX_XTALK_DISTANCE_MM` and `VL53L8CX_XTALK_REFLECTANCE_PERCENT`
+to its measured distance and known reflectance. Use `-k xtalk` to include
+the four-sample calibration test. It also checks triggered ranging when
+the [SYNC variables](#optional-gpio-hardware-tests) are set.
+
 ## I2C address tests
 
 These tests require the [development setup](packaging.md#development-setup)

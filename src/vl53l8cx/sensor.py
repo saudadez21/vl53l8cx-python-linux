@@ -85,6 +85,10 @@ class RangingConfig:
         target_order: Strongest or closest target first in each zone.
         sharpener_percent: Glare suppression from 0 through 99 percent.
             None uses the firmware default.
+        xtalk_margin_kcps_per_spad: Crosstalk margin from 0 to 10000 kcps
+            per SPAD. Defaults to 50.
+        vhv_repeat_count: Frames between temperature compensations, up to
+            2**32 - 1. Zero disables periodic compensation.
         outputs: Fields to read from the sensor. Defaults to distance, target
             status, and target count.
 
@@ -100,6 +104,8 @@ class RangingConfig:
     external_sync: bool = False
     target_order: TargetOrder = TargetOrder.STRONGEST
     sharpener_percent: int | None = None
+    xtalk_margin_kcps_per_spad: int = 50
+    vhv_repeat_count: int = 0
     outputs: Output = Output.DEFAULT
 
     def __post_init__(self) -> None:
@@ -289,6 +295,45 @@ class VL53L8CX:
             OSError: The power transition failed and the session was closed.
         """
         self._session.wake()
+
+    def calibrate_xtalk(
+        self, *, distance_mm: int, reflectance_percent: int, samples: int
+    ) -> None:
+        """Calibrate cover glass crosstalk on the awake, stopped sensor.
+
+        The target must fill the field of view. The calibration applies to
+        this session. Export it with get_xtalk_calibration() for later use.
+
+        Args:
+            distance_mm: Distance to the target, 600 to 3000 mm.
+            reflectance_percent: Known target reflectance, 1 to 99 percent.
+            samples: Number of calibration samples, 1 to 16.
+
+        Raises:
+            TypeError: A parameter is not an integer.
+            ValueError: A parameter is out of range.
+            RuntimeError: The sensor is closed, asleep, ranging, or LP is low.
+            OSError: Calibration failed and the session was closed.
+        """
+        self._session.calibrate_xtalk(distance_mm, reflectance_percent, samples)
+
+    def get_xtalk_calibration(self) -> bytes:
+        """Read the awake, stopped sensor's 776-byte crosstalk calibration."""
+        return self._session.get_xtalk_calibration()
+
+    def set_xtalk_calibration(self, data: bytes) -> None:
+        """Restore calibration on the awake, stopped sensor.
+
+        Args:
+            data: The 776 bytes returned by get_xtalk_calibration().
+
+        Raises:
+            TypeError: The data is not bytes.
+            ValueError: The length or calibration block layout is invalid.
+            RuntimeError: The sensor is closed, asleep, ranging, or LP is low.
+            OSError: The transfer failed and the session was closed.
+        """
+        self._session.set_xtalk_calibration(data)
 
     def set_lp(self, enabled: bool) -> None:
         """Enable or disable I2C communication through the configured LP line.

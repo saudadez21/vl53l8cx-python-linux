@@ -98,7 +98,7 @@ to allow more time, for example when sampling at 1 Hz. To check once, use
 ## Sleep and wake
 
 `sleep()` puts the sensor in low-power idle and retains the firmware,
-target slots, and I2C address.
+target slots, [crosstalk calibration](calibration.md), and I2C address.
 
 To pause and resume ranging without reloading firmware, use the following
 sequence inside the same [`with` block](../README.md#read-a-distance-frame).
@@ -173,6 +173,8 @@ print(f"Received a frame with {frame.grid_size}x{frame.grid_size} zones")
 | `integration_time_ms` | `None`                   | Autonomous only, 2 to 1000 ms per window. `None` uses 10 ms |
 | `target_order`        | `TargetOrder.STRONGEST`  | `TargetOrder.CLOSEST` reports the nearest target first in each zone |
 | `sharpener_percent`   | `None`                   | Glare suppression from 0 to 99 percent. `None` uses the firmware default |
+| `xtalk_margin_kcps_per_spad` | `50` | [Crosstalk margin](calibration.md#ranging-settings) from 0 to 10000 kcps per SPAD |
+| `vhv_repeat_count` | `0` | Frames between [temperature compensations](calibration.md#ranging-settings), up to `2**32 - 1`. Zero disables periodic compensation |
 | `external_sync`       | `False`                  | `True` requires autonomous mode and a [SYNC GPIO](gpio.md#trigger-a-frame-with-sync) |
 | `outputs`             | `Output.DEFAULT`         | One or more [output fields](#select-output-fields) |
 

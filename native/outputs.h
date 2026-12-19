@@ -39,6 +39,8 @@ typedef struct {
 
 extern const vl53l8cx_output_field vl53l8cx_fields[VL53L8CX_OUTPUT_LIST_SIZE];
 
+uint8_t vl53l8cx_reset_pipeline(VL53L8CX_Configuration *config);
+bool vl53l8cx_valid_xtalk(const uint8_t data[VL53L8CX_XTALK_BUFFER_SIZE]);
 uint32_t vl53l8cx_output_enables(uint32_t requested);
 uint32_t vl53l8cx_output_list(uint32_t *list, uint32_t enabled, uint8_t zones,
                               uint8_t target_slots);

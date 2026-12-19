@@ -12,6 +12,7 @@
 
 #include "gpio.h"
 #include "vl53l8cx_api.h"
+#include "vl53l8cx_plugin_xtalk.h"
 
 static bool stop_timeout;
 static uint8_t stop_go2_status;
@@ -27,6 +28,10 @@ static uint8_t power_mode;
 static bool wake_pending;
 static int dci_log_fd = -1;
 static uint16_t dci_index;
+static char xtalk_fault[16];
+static uint8_t xtalk_data[VL53L8CX_XTALK_BUFFER_SIZE];
+static bool calibration_configured;
+static bool calibrating;
 static unsigned int decoder_size;
 static int sync_gpio_fd = -1;
 static int lp_gpio_fd = -1;
@@ -112,8 +117,42 @@ static int frame_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
         } else if (dci_index == 0x5440 && size == 24) {
             /* Each start consumes the fixture's firmware-reported frame size. */
             return read(platform->fd, data + 14, 2) == 2 ? 0 : EIO;
-        } else if (dci_index != 0xE0C4 || size != 20) {
+        } else if (size == sizeof(xtalk_data) + 4) {
+            if (strcmp(xtalk_fault, "read") == 0) {
+                return EREMOTEIO;
+            }
+            /* The plugin reads the blocks after an eight-byte prefix. */
+            memcpy(data + 8, xtalk_data, sizeof(xtalk_data) - 8);
+            if (strcmp(xtalk_fault, "malformed") == 0) {
+                data[8] ^= 1;
+            }
+        } else if ((dci_index == VL53L8CX_DCI_FW_NB_TARGET ||
+                    dci_index == VL53L8CX_DCI_VHV_CONFIG ||
+                    dci_index == VL53L8CX_DCI_XTALK_CFG) &&
+                   size == 28) {
+            /* Detect writes that replace more than the selected field. */
+            memset(data + 4, 0xa5, 16);
+        } else if (!xtalk_fault[0] && (dci_index != 0xE0C4 || size != 20)) {
             return EPROTO;
+        }
+        return 0;
+    }
+    if (reg == 0 && size == 4 && calibration_configured) {
+        if (!calibrating) {
+            return EPROTO;
+        }
+        memset(data, 0, size);
+        if (strcmp(xtalk_fault, "timeout") == 0) {
+            data[0] = 0xff;
+        } else {
+            calibrating = false;
+            if (strcmp(xtalk_fault, "failed") == 0) {
+                data[2] = 0x7f;
+                data[3] = 0x80;
+            } else {
+                /* Distinguish the calibrated signal grid from the factory data. */
+                memcpy(xtalk_data + 0x34, "\x00\x01\x02\x03", 4);
+            }
         }
         return 0;
     }
@@ -141,6 +180,27 @@ static int frame_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
 static int frame_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t *data,
                        uint32_t size)
 {
+    if (reg == 0x2cf8 && size == sizeof(xtalk_data)) {
+        if (strcmp(xtalk_fault, "write") == 0 && platform->ranging_resolution != 0) {
+            return EREMOTEIO;
+        }
+        memcpy(xtalk_data, data, size);
+    } else if (reg == 0x2c28) {
+        calibration_configured = true;
+    } else if (calibration_configured && reg == 0x2ffc && size == 4) {
+        if (memcmp(data, "\x00\x03\x00\x00", 4) != 0) {
+            return EPROTO;
+        }
+        calibrating = true;
+        if (strcmp(xtalk_fault, "start") == 0) {
+            return EREMOTEIO;
+        }
+    } else if (reg == 0x2c34 && strcmp(xtalk_fault, "reset") == 0 &&
+               platform->ranging_resolution != 0) {
+        return EREMOTEIO;
+    } else if (reg == 0x2c34) {
+        calibration_configured = false;
+    }
     /* Only single-block DCI writes have a matching payload length. */
     if (reg + size == VL53L8CX_UI_CMD_END + 1 && size >= 12) {
         if (size == 12) {
@@ -217,11 +277,16 @@ static int mock_open(VL53L8CX_Platform *platform, const char *device)
     const vl53l8cx_transport_ops *transport = &mock_transport;
     dci_log_fd = -1;
     decoder_size = 0;
+    xtalk_fault[0] = '\0';
+    calibration_configured = false;
+    calibrating = false;
     int offset = 0;
     int unexpected_go2_status;
     if (sscanf(device, "boot-log:%d", &dci_log_fd) == 1) {
         transport = &boot_transport;
-    } else if ((sscanf(device, "frame-stream:%d:%n", &dci_log_fd, &offset) == 1 ||
+    } else if ((sscanf(device, "xtalk:%d:%15[^:]:%n", &dci_log_fd, xtalk_fault,
+                       &offset) == 2 ||
+                sscanf(device, "frame-stream:%d:%n", &dci_log_fd, &offset) == 1 ||
                 sscanf(device, "decode-frames:%u:%n", &decoder_size, &offset) == 1) &&
                offset > 0) {
         path = device + offset;
@@ -268,6 +333,14 @@ uint8_t __real_vl53l8cx_init(VL53L8CX_Configuration *device);
 
 uint8_t __wrap_vl53l8cx_init(VL53L8CX_Configuration *device)
 {
+    if (xtalk_fault[0]) {
+        /* Initialize the real ULD default configuration, offset and Xtalk data. */
+        device->platform.transport = &boot_transport;
+        uint8_t status = __real_vl53l8cx_init(device);
+        device->platform.transport = &frame_transport;
+        device->platform.ranging_resolution = VL53L8CX_RESOLUTION_4X4;
+        return status;
+    }
     if (device->platform.transport == &boot_transport) {
         return __real_vl53l8cx_init(device);
     }
@@ -325,19 +398,25 @@ int __wrap_vl53l8cx_gpio_pulse(int fd)
     return 0;
 }
 
+uint8_t __real_vl53l8cx_set_resolution(VL53L8CX_Configuration *device,
+                                       uint8_t resolution);
+
 uint8_t __wrap_vl53l8cx_set_resolution(VL53L8CX_Configuration *device,
                                        uint8_t resolution)
 {
     trace_setting("resolution", resolution);
     device->platform.ranging_resolution = resolution;
-    return VL53L8CX_STATUS_OK;
+    return xtalk_fault[0] ? __real_vl53l8cx_set_resolution(device, resolution)
+                          : VL53L8CX_STATUS_OK;
 }
+
+uint8_t __real_vl53l8cx_set_ranging_mode(VL53L8CX_Configuration *device, uint8_t mode);
 
 uint8_t __wrap_vl53l8cx_set_ranging_mode(VL53L8CX_Configuration *device, uint8_t mode)
 {
-    (void)device;
     trace_setting("mode", mode);
-    return VL53L8CX_STATUS_OK;
+    return xtalk_fault[0] ? __real_vl53l8cx_set_ranging_mode(device, mode)
+                          : VL53L8CX_STATUS_OK;
 }
 
 uint8_t __wrap_vl53l8cx_set_ranging_frequency_hz(VL53L8CX_Configuration *device,
@@ -375,13 +454,33 @@ uint8_t __wrap_vl53l8cx_set_sharpener_percent(VL53L8CX_Configuration *device,
     return VL53L8CX_STATUS_OK;
 }
 
+uint8_t __real_vl53l8cx_set_VHV_repeat_count(VL53L8CX_Configuration *device,
+                                             uint32_t count);
+
+uint8_t __wrap_vl53l8cx_set_VHV_repeat_count(VL53L8CX_Configuration *device,
+                                             uint32_t count)
+{
+    return xtalk_fault[0] ? __real_vl53l8cx_set_VHV_repeat_count(device, count)
+                          : VL53L8CX_STATUS_OK;
+}
+
+uint8_t __real_vl53l8cx_dci_replace_data(VL53L8CX_Configuration *device, uint8_t *data,
+                                         uint32_t index, uint16_t data_size,
+                                         uint8_t *new_data, uint16_t new_data_size,
+                                         uint16_t new_data_pos);
+
 uint8_t __wrap_vl53l8cx_dci_replace_data(VL53L8CX_Configuration *device, uint8_t *data,
                                          uint32_t index, uint16_t data_size,
                                          uint8_t *new_data, uint16_t new_data_size,
                                          uint16_t new_data_pos)
 {
-    (void)device;
-    (void)data;
+    if (xtalk_fault[0] || index == VL53L8CX_DCI_FW_NB_TARGET) {
+        return __real_vl53l8cx_dci_replace_data(device, data, index, data_size,
+                                                new_data, new_data_size, new_data_pos);
+    }
+    if (index == VL53L8CX_DCI_XTALK_CFG) {
+        return VL53L8CX_STATUS_OK;
+    }
     if (index != VL53L8CX_DCI_SHARPENER || data_size != 16 || new_data_size != 1 ||
         new_data_pos != 0xD) {
         return VL53L8CX_STATUS_INVALID_PARAM;
@@ -390,12 +489,15 @@ uint8_t __wrap_vl53l8cx_dci_replace_data(VL53L8CX_Configuration *device, uint8_t
     return VL53L8CX_STATUS_OK;
 }
 
+uint8_t __real_vl53l8cx_set_external_sync_pin_enable(VL53L8CX_Configuration *device,
+                                                     uint8_t enable);
+
 uint8_t __wrap_vl53l8cx_set_external_sync_pin_enable(VL53L8CX_Configuration *device,
                                                      uint8_t enable)
 {
-    (void)device;
     trace_setting("external-sync", enable);
-    return VL53L8CX_STATUS_OK;
+    return xtalk_fault[0] ? __real_vl53l8cx_set_external_sync_pin_enable(device, enable)
+                          : VL53L8CX_STATUS_OK;
 }
 
 uint8_t __real_vl53l8cx_start_ranging(VL53L8CX_Configuration *device);

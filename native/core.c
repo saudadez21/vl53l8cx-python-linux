@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "outputs.h"
+#include "vl53l8cx_plugin_xtalk.h"
 
 typedef enum {
     SENSOR_CLOSED,
@@ -282,10 +283,14 @@ static vl53l8cx_result validate_ranging_config(const vl53l8cx_ranging_config *se
     }
     if (settings->target_order != VL53L8CX_TARGET_ORDER_STRONGEST &&
         settings->target_order != VL53L8CX_TARGET_ORDER_CLOSEST) {
-        return invalid_argument("invalid target order");
+        return invalid_argument("invalid target_order");
     }
     if (settings->has_sharpener && settings->sharpener_percent > 99) {
         return invalid_argument("sharpener_percent must be between 0 and 99");
+    }
+    if (settings->xtalk_margin_kcps_per_spad > 10000) {
+        return invalid_argument(
+            "xtalk_margin_kcps_per_spad must be between 0 and 10000");
     }
     if (settings->outputs == 0 || (settings->outputs & ~VL53L8CX_OUTPUT_ALL) != 0) {
         return invalid_argument("outputs must select one or more standard fields");
@@ -344,6 +349,18 @@ static vl53l8cx_result configure_ranging(VL53L8CX_Configuration *config,
                                            sizeof(raw_sharpener), 0xD);
     }
     result = uld_result(config, "set sharpener", status);
+    if (result.code != VL53L8CX_OK) {
+        return result;
+    }
+
+    status = vl53l8cx_set_xtalk_margin(config, settings->xtalk_margin_kcps_per_spad);
+    result = uld_result(config, "set xtalk margin", status);
+    if (result.code != VL53L8CX_OK) {
+        return result;
+    }
+
+    status = vl53l8cx_set_VHV_repeat_count(config, settings->vhv_repeat_count);
+    result = uld_result(config, "set VHV repeat count", status);
     if (result.code != VL53L8CX_OK) {
         return result;
     }
@@ -473,6 +490,90 @@ vl53l8cx_result vl53l8cx_sensor_set_sleep(vl53l8cx_sensor *sensor, bool sleeping
 {
     pthread_mutex_lock(&sensor->mutex);
     vl53l8cx_result result = set_sleep_locked(sensor, sleeping);
+    pthread_mutex_unlock(&sensor->mutex);
+    return result;
+}
+
+static vl53l8cx_result prepare_xtalk_locked(vl53l8cx_sensor *sensor)
+{
+    if (sensor->state != SENSOR_IDLE) {
+        return invalid_state("xtalk calibration requires an awake, stopped sensor");
+    }
+    if (!sensor->lp_enabled) {
+        return invalid_state("enable I2C through LP before xtalk calibration");
+    }
+    sensor->config.platform.io_error = 0;
+    return (vl53l8cx_result){0};
+}
+
+static vl53l8cx_result finish_xtalk_locked(vl53l8cx_sensor *sensor,
+                                           const char *operation, uint8_t status)
+{
+    vl53l8cx_result result = uld_poll_result(&sensor->config, operation, status);
+    if (result.code != VL53L8CX_OK) {
+        /* Even a calibration read temporarily reconfigures the sensor for 8x8. */
+        (void)close_locked(sensor);
+    }
+    return result;
+}
+
+vl53l8cx_result vl53l8cx_sensor_calibrate_xtalk(vl53l8cx_sensor *sensor,
+                                                uint32_t distance_mm,
+                                                uint32_t reflectance_percent,
+                                                uint32_t samples)
+{
+    if (distance_mm < 600 || distance_mm > 3000) {
+        return invalid_argument("distance_mm must be between 600 and 3000");
+    }
+    if (reflectance_percent < 1 || reflectance_percent > 99) {
+        return invalid_argument("reflectance_percent must be between 1 and 99");
+    }
+    if (samples < 1 || samples > 16) {
+        return invalid_argument("samples must be between 1 and 16");
+    }
+
+    pthread_mutex_lock(&sensor->mutex);
+    vl53l8cx_result result = prepare_xtalk_locked(sensor);
+    if (result.code == VL53L8CX_OK) {
+        /* Calibration runs independently of the last session's SYNC setting. */
+        sensor->config.platform.external_sync = false;
+        uint8_t status =
+            vl53l8cx_calibrate_xtalk(&sensor->config, (uint16_t)reflectance_percent,
+                                     (uint8_t)samples, (uint16_t)distance_mm);
+        result = finish_xtalk_locked(sensor, "calibrate xtalk", status);
+    }
+    pthread_mutex_unlock(&sensor->mutex);
+    return result;
+}
+
+vl53l8cx_result
+vl53l8cx_sensor_get_xtalk_calibration(vl53l8cx_sensor *sensor,
+                                      uint8_t data[VL53L8CX_XTALK_BUFFER_SIZE])
+{
+    pthread_mutex_lock(&sensor->mutex);
+    vl53l8cx_result result = prepare_xtalk_locked(sensor);
+    if (result.code == VL53L8CX_OK) {
+        uint8_t status = vl53l8cx_get_caldata_xtalk(&sensor->config, data);
+        result = finish_xtalk_locked(sensor, "read xtalk calibration", status);
+    }
+    pthread_mutex_unlock(&sensor->mutex);
+    return result;
+}
+
+vl53l8cx_result
+vl53l8cx_sensor_set_xtalk_calibration(vl53l8cx_sensor *sensor,
+                                      const uint8_t data[VL53L8CX_XTALK_BUFFER_SIZE])
+{
+    if (!vl53l8cx_valid_xtalk(data)) {
+        return invalid_argument("invalid xtalk calibration block layout");
+    }
+    pthread_mutex_lock(&sensor->mutex);
+    vl53l8cx_result result = prepare_xtalk_locked(sensor);
+    if (result.code == VL53L8CX_OK) {
+        /* ST's setter only copies its input into the device configuration. */
+        uint8_t status = vl53l8cx_set_caldata_xtalk(&sensor->config, (uint8_t *)data);
+        result = finish_xtalk_locked(sensor, "restore xtalk calibration", status);
+    }
     pthread_mutex_unlock(&sensor->mutex);
     return result;
 }

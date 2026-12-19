@@ -245,8 +245,6 @@ uint8_t vl53l8cx_init(
 		VL53L8CX_Configuration		*p_dev)
 {
 	uint8_t tmp, status = VL53L8CX_STATUS_OK;
-	uint8_t pipe_ctrl[] = {p_dev->platform.target_slots, 0x00, 0x01, 0x00};
-	uint32_t single_range = 0x01;
 	uint32_t crc_checksum = 0x00;
 
 	p_dev->default_xtalk = (uint8_t*)VL53L8CX_DEFAULT_XTALK;
@@ -392,17 +390,10 @@ uint8_t vl53l8cx_init(
 	status |= _vl53l8cx_poll_for_answer(p_dev, 4, 1,
 		VL53L8CX_UI_CMD_STATUS, 0xff, 0x03);
 
-	status |= vl53l8cx_dci_write_data(p_dev, (uint8_t*)&pipe_ctrl,
-		VL53L8CX_DCI_PIPE_CONTROL, (uint16_t)sizeof(pipe_ctrl));
-	/* Match VL53L8CX_FW_NBTAR_RANGING in the ULD default configuration.
-	 * The firmware processes two targets even for a single output slot. */
-	tmp = p_dev->platform.target_slots == 1 ? 2 : p_dev->platform.target_slots;
-	status |= vl53l8cx_dci_replace_data(p_dev, p_dev->temp_buffer,
-		VL53L8CX_DCI_FW_NB_TARGET, 16, &tmp, 1, 0x0C);
-
-	status |= vl53l8cx_dci_write_data(p_dev, (uint8_t*)&single_range,
-			VL53L8CX_DCI_SINGLE_RANGE,
-			(uint16_t)sizeof(single_range));
+	if(status == VL53L8CX_STATUS_OK)
+	{
+		status = vl53l8cx_reset_pipeline(p_dev);
+	}
 
 exit:
 	return status;

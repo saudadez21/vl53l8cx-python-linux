@@ -36,6 +36,8 @@ typedef struct {
     uint32_t integration_time_ms;
     uint32_t target_order;
     uint32_t sharpener_percent;
+    uint32_t xtalk_margin_kcps_per_spad;
+    uint32_t vhv_repeat_count;
     uint32_t outputs;
     bool external_sync;
     bool has_integration_time;
@@ -80,6 +82,16 @@ vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor,
                                       uint64_t *generation);
 vl53l8cx_result vl53l8cx_sensor_trigger(vl53l8cx_sensor *sensor);
 vl53l8cx_result vl53l8cx_sensor_set_sleep(vl53l8cx_sensor *sensor, bool sleeping);
+vl53l8cx_result vl53l8cx_sensor_calibrate_xtalk(vl53l8cx_sensor *sensor,
+                                                uint32_t distance_mm,
+                                                uint32_t reflectance_percent,
+                                                uint32_t samples);
+vl53l8cx_result
+vl53l8cx_sensor_get_xtalk_calibration(vl53l8cx_sensor *sensor,
+                                      uint8_t data[VL53L8CX_XTALK_BUFFER_SIZE]);
+vl53l8cx_result
+vl53l8cx_sensor_set_xtalk_calibration(vl53l8cx_sensor *sensor,
+                                      const uint8_t data[VL53L8CX_XTALK_BUFFER_SIZE]);
 vl53l8cx_result vl53l8cx_sensor_set_lp(vl53l8cx_sensor *sensor, bool enabled);
 vl53l8cx_result vl53l8cx_sensor_set_i2c_address(vl53l8cx_sensor *sensor,
                                                 unsigned int address7);
