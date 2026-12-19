@@ -284,6 +284,28 @@ static PyObject *sensor_trigger(PyObject *object, PyObject *unused)
     return command_result(self, result);
 }
 
+static PyObject *sensor_set_sleep(PyObject *object, bool sleeping)
+{
+    sensor_object *self = (sensor_object *)object;
+    vl53l8cx_result result;
+    Py_BEGIN_ALLOW_THREADS
+        result = vl53l8cx_sensor_set_sleep(self->sensor, sleeping);
+    Py_END_ALLOW_THREADS
+    return command_result(self, result);
+}
+
+static PyObject *sensor_sleep(PyObject *object, PyObject *unused)
+{
+    (void)unused;
+    return sensor_set_sleep(object, true);
+}
+
+static PyObject *sensor_wake(PyObject *object, PyObject *unused)
+{
+    (void)unused;
+    return sensor_set_sleep(object, false);
+}
+
 static PyObject *sensor_set_lp(PyObject *object, PyObject *enabled_arg)
 {
     sensor_object *self = (sensor_object *)object;
@@ -354,6 +376,8 @@ static PyObject *sensor_get_closed(PyObject *object, void *closure)
 static PyMethodDef sensor_methods[] = {
     {"start", sensor_start, METH_O, "Configure and start ranging."},
     {"trigger", sensor_trigger, METH_NOARGS, "Pulse the configured SYNC line."},
+    {"sleep", sensor_sleep, METH_NOARGS, "Enter sleep with firmware retained."},
+    {"wake", sensor_wake, METH_NOARGS, "Wake the sensor without starting ranging."},
     {"set_lp", sensor_set_lp, METH_O, "Set the state of the configured LP line."},
     {"set_i2c_address", sensor_set_i2c_address, METH_O,
      "Change the sensor's 7-bit I2C address."},

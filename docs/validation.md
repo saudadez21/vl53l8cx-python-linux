@@ -47,11 +47,19 @@ The test opened the SPI device 20 times and read 120 frames in total
 without a timeout. It covered both grid sizes at 5 Hz using polling
 and INT with SYNC.
 
+## Sleep and wake
+
+I2C and SPI each completed eight sleep and wake cycles with 4x4 and 8x8
+grids and one or four target slots per zone. After each wake, the test
+read three frames without reloading the firmware.
+
 ## I2C address tests
 
 These tests require the [development setup](packaging.md#development-setup)
 and an I2C connection. Set `VL53L8CX_TEST_I2C_ADDRESS` to an
 [unused address](hardware.md#change-the-i2c-address) to enable them.
+The ranging test runs both directly after the address change and after
+a sleep and wake cycle at the temporary address.
 
 ```sh
 VL53L8CX_I2C_DEVICE=/dev/i2c-7 VL53L8CX_TEST_I2C_ADDRESS=0x2a \

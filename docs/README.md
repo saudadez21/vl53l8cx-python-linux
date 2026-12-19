@@ -15,6 +15,7 @@
 - [Read multiple targets per zone](ranging.md#multiple-targets-per-zone)
 - [Select output fields](ranging.md#select-output-fields)
 - [Set the grid size, frame rate, and target selection](ranging.md#ranging-configuration)
+- [Sleep and wake between measurements](ranging.md#sleep-and-wake)
 - [Change the I2C address](hardware.md#change-the-i2c-address)
 - [Use optional GPIO lines for INT, SYNC, or LP](gpio.md)
 - [Troubleshoot device access and communication](hardware.md#troubleshooting)

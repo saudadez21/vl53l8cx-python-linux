@@ -79,6 +79,7 @@ vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor,
                                       const vl53l8cx_ranging_config *settings,
                                       uint64_t *generation);
 vl53l8cx_result vl53l8cx_sensor_trigger(vl53l8cx_sensor *sensor);
+vl53l8cx_result vl53l8cx_sensor_set_sleep(vl53l8cx_sensor *sensor, bool sleeping);
 vl53l8cx_result vl53l8cx_sensor_set_lp(vl53l8cx_sensor *sensor, bool enabled);
 vl53l8cx_result vl53l8cx_sensor_set_i2c_address(vl53l8cx_sensor *sensor,
                                                 unsigned int address7);

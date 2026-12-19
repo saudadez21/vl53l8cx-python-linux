@@ -21,10 +21,15 @@ static bool init_failure;
 static bool start_failure;
 static bool integration_failure;
 static int config_log_fd = -1;
+static int power_log_fd = -1;
+static char power_fault[16];
+static uint8_t power_mode;
+static bool wake_pending;
 static int dci_log_fd = -1;
 static uint16_t dci_index;
 static unsigned int decoder_size;
 static int sync_gpio_fd = -1;
+static int lp_gpio_fd = -1;
 static int notify_fd = -1;
 static int release_fd = -1;
 
@@ -39,9 +44,30 @@ static int mock_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
         } else if (reg == 0x01) {
             data[0] = 0x0c;
         } else if (reg == 0x06 && !stop_timeout) {
+            /* Stop checks bit 7. Wake waits for bit 0 to be set. */
             data[0] = 0x80;
+            if (wake_pending && strcmp(power_fault, "wake-timeout") != 0) {
+                data[0] |= 1;
+                wake_pending = false;
+            }
+            if (power_log_fd >= 0) {
+                (void)dprintf(power_log_fd, "poll\n");
+            }
         } else if (reg == 0x07) {
             data[0] = stop_go2_status;
+        } else if (reg == 0x09) {
+            if (power_log_fd >= 0) {
+                (void)dprintf(power_log_fd, "mode\n");
+            }
+            if (strcmp(power_fault, "read") == 0) {
+                return EREMOTEIO;
+            }
+            data[0] = power_mode;
+        } else if (reg == 0x0f) {
+            if (strcmp(power_fault, "wake-read") == 0) {
+                return EREMOTEIO;
+            }
+            data[0] = 0x40; /* Ordinary sleep retains firmware. */
         }
     }
     return 0;
@@ -51,9 +77,22 @@ static int mock_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t *
                       uint32_t size)
 {
     (void)platform;
-    (void)reg;
-    (void)data;
-    (void)size;
+    if (reg == 0x7fff && size == 1 && data[0] == 0 && power_mode != 0 &&
+        strcmp(power_fault, "bank") == 0) {
+        return EREMOTEIO;
+    }
+    if (size == 1 && (reg == 0x09 || reg == 0x0f)) {
+        if (power_log_fd >= 0) {
+            (void)dprintf(power_log_fd, "%02x=%02x\n", reg, data[0]);
+        }
+        if (strcmp(power_fault, "write") == 0) {
+            return EREMOTEIO;
+        }
+        if (reg == 0x09) {
+            wake_pending = power_mode == 0x02 && data[0] == 0x04;
+            power_mode = data[0];
+        }
+    }
     return 0;
 }
 
@@ -102,7 +141,6 @@ static int frame_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
 static int frame_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t *data,
                        uint32_t size)
 {
-    (void)platform;
     /* Only single-block DCI writes have a matching payload length. */
     if (reg + size == VL53L8CX_UI_CMD_END + 1 && size >= 12) {
         if (size == 12) {
@@ -113,7 +151,7 @@ static int frame_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t 
             return EIO;
         }
     }
-    return 0;
+    return mock_write(platform, reg, data, size);
 }
 
 /* Minimal boot replies for the real ULD initialization and target setup. */
@@ -167,6 +205,12 @@ static int mock_open(VL53L8CX_Platform *platform, const char *device)
     bool trace_config =
         sscanf(device, "config-log:%d:%d", &config_log_fd, &fail_integration) == 2;
     integration_failure = trace_config && fail_integration != 0;
+    power_mode = 0;
+    wake_pending = false;
+    power_log_fd = -1;
+    power_fault[0] = '\0';
+    bool trace_power =
+        sscanf(device, "power-log:%d:%15s", &power_log_fd, power_fault) == 2;
     notify_fd = -1;
     release_fd = -1;
     const char *path = "/dev/null";
@@ -185,8 +229,8 @@ static int mock_open(VL53L8CX_Platform *platform, const char *device)
     } else if (sscanf(device, "stop-unexpected:%d", &unexpected_go2_status) == 1 &&
                (unexpected_go2_status == 0 || unexpected_go2_status == 1)) {
         stop_go2_status = (uint8_t)unexpected_go2_status;
-    } else if (!trace_config && !stop_timeout && !interrupt_start && !interrupt_read &&
-               !init_failure && strcmp(device, "not-ready") != 0 &&
+    } else if (!trace_config && !trace_power && !stop_timeout && !interrupt_start &&
+               !interrupt_read && !init_failure && strcmp(device, "not-ready") != 0 &&
                sscanf(device, "blocking-stop:%d:%d", &notify_fd, &release_fd) != 2) {
         return EINVAL;
     }
@@ -231,6 +275,10 @@ uint8_t __wrap_vl53l8cx_init(VL53L8CX_Configuration *device)
         device->platform.io_error = EREMOTEIO;
         return VL53L8CX_STATUS_ERROR;
     }
+    power_mode = 0x04;
+    if (power_log_fd >= 0) {
+        (void)dprintf(power_log_fd, "init\n");
+    }
     return VL53L8CX_STATUS_OK;
 }
 
@@ -244,20 +292,24 @@ static void trace_setting(const char *name, uint32_t value)
 int __wrap_vl53l8cx_gpio_request(const vl53l8cx_gpio_line *line, bool output,
                                  bool initial_high, int *fd)
 {
-    if (strcmp(line->chip, "mock-sync") != 0 || !output || initial_high) {
+    if (!output || strcmp(line->chip, initial_high ? "mock-lp" : "mock-sync") != 0) {
         return EINVAL;
     }
-    sync_gpio_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
-    if (sync_gpio_fd < 0) {
+    *fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    if (*fd < 0) {
         return errno;
     }
-    *fd = sync_gpio_fd;
+    if (initial_high) {
+        lp_gpio_fd = *fd;
+    } else {
+        sync_gpio_fd = *fd;
+    }
     return 0;
 }
 
 int __wrap_vl53l8cx_gpio_set(int fd, bool high)
 {
-    if (fd != sync_gpio_fd) {
+    if (fd != sync_gpio_fd && fd != lp_gpio_fd) {
         return EBADF;
     }
     trace_setting("gpio-state", high);
@@ -379,7 +431,7 @@ int __wrap_nanosleep(const struct timespec *request, struct timespec *remaining)
         raise(SIGINT);
         return 0;
     }
-    if (stop_timeout || dci_log_fd >= 0) {
+    if (stop_timeout || dci_log_fd >= 0 || power_log_fd >= 0) {
         return 0;
     }
     if (notify_fd < 0) {

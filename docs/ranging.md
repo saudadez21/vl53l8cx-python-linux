@@ -95,6 +95,46 @@ A bus transfer already in progress can take longer. Use `read(timeout=2.0)`
 to allow more time, for example when sampling at 1 Hz. To check once, use
 `try_read()`. It returns `None` if no frame is ready.
 
+## Sleep and wake
+
+`sleep()` puts the sensor in low-power idle and retains the firmware,
+target slots, and I2C address.
+
+To pause and resume ranging without reloading firmware, use the following
+sequence inside the same [`with` block](../README.md#read-a-distance-frame).
+
+```python
+sensor.stop()
+sensor.sleep()
+
+# Do other work while the sensor sleeps.
+
+sensor.wake()
+sensor.start()
+```
+
+`wake()` leaves the sensor idle. To reuse custom settings, pass the same
+[`RangingConfig`](#ranging-configuration) to `start()`.
+
+[`sleep_wake.py`](../examples/sleep_wake.py) takes a measurement before
+and after one second of sleep. It prints both frames in zone order, with
+`None` for readings [filtered out by status](#read-repeatedly).
+
+```sh
+python examples/sleep_wake.py /dev/i2c-7 --bus i2c
+python examples/sleep_wake.py /dev/spidev1.0 --bus spi
+```
+
+Repeated calls to `sleep()` or `wake()` have no effect. Both methods raise
+`RuntimeError` if the sensor is closed, ranging, or disabled through
+[LP](gpio.md#control-i2c-with-lp).
+
+If a power transition fails, the driver closes the session and raises
+`OSError` (`TimeoutError` if the transition times out). Reopen the device
+before retrying.
+
+Closing a sleeping sensor leaves it asleep. A new `open()` reloads firmware.
+
 ## Ranging configuration
 
 For more detail, use an 8x8 grid. For higher frame rates, use 4x4.

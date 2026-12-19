@@ -620,6 +620,12 @@ def test_failed_setting_allows_retry_on_same_session(
     ]
 
 
+def _assert_power_changes_rejected(sensor: VL53L8CX) -> None:
+    for change in (sensor.sleep, sensor.wake):
+        with pytest.raises(RuntimeError):
+            change()
+
+
 def test_closed_session_is_terminal(open_sensor: Callable[[str], VL53L8CX]) -> None:
     with open_sensor("not-ready") as sensor:
         with pytest.raises(RuntimeError):
@@ -633,6 +639,118 @@ def test_closed_session_is_terminal(open_sensor: Callable[[str], VL53L8CX]) -> N
     assert sensor.closed
     with pytest.raises(RuntimeError):
         sensor.start()
+    _assert_power_changes_rejected(sensor)
+
+
+def test_sleep_and_restart_ranging(
+    open_sensor: Callable[..., VL53L8CX], tmp_path: Path
+) -> None:
+    first = _wire_frame(16, 1, slots=4)
+    second = _wire_frame(64, 1, Output.ALL, slots=4)
+    device = _frame_device(
+        tmp_path / "frames", len(first), first, pack(">H", len(second)), second
+    )
+    with open_sensor(device, target_slots=4) as sensor:
+        sensor.start()
+        _assert_power_changes_rejected(sensor)
+        _assert_frame(sensor.read(timeout=0), 4, slots=4)
+        sensor.stop()
+        sensor.sleep()
+        sensor.stop()
+        with pytest.raises(RuntimeError):
+            sensor.start()
+        with pytest.raises(RuntimeError):
+            sensor.try_read()
+        sensor.wake()
+        with pytest.raises(RuntimeError):
+            sensor.read(timeout=0)
+        sensor.start(RangingConfig(grid_size=8, outputs=Output.ALL))
+        _assert_frame(sensor.read(timeout=0), 8, Output.ALL, slots=4)
+
+
+def test_repeated_power_requests_and_close_while_asleep(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
+) -> None:
+    path = tmp_path / "power"
+    before = set(os.listdir("/proc/self/fd"))
+    with path.open("w") as log, open_sensor(f"power-log:{log.fileno()}:ok") as sensor:
+        sensor.wake()
+        sensor.sleep()
+        sensor.sleep()
+        sensor.wake()
+        sensor.wake()
+        sensor.sleep()
+
+    assert sensor.closed
+    assert set(os.listdir("/proc/self/fd")) == before
+    # Only actual transitions touch the power register. Wake retains firmware.
+    sleep = ["mode", "09=02", "poll"]
+    wake = ["mode", "09=04", "poll"]
+    assert path.read_text().splitlines() == ["init", *sleep, *wake, *sleep]
+
+
+def test_sleep_requires_i2c_enabled_and_blocks_lp_and_address_changes(
+    native: ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(sensor_module, "_native", native)
+    pins = Pins(lp=GPIOLine("mock-lp", 0))
+    with VL53L8CX.open("not-ready", bus=I2C(0x2A), pins=pins) as sensor:
+        sensor.set_lp(False)
+        _assert_power_changes_rejected(sensor)
+        sensor.set_lp(True)
+        sensor.sleep()
+        with pytest.raises(RuntimeError):
+            sensor.set_lp(False)
+        with pytest.raises(RuntimeError):
+            sensor.set_i2c_address(0x29)
+        sensor.wake()
+        # The original address is still current, so no I2C_SLAVE ioctl is needed.
+        sensor.set_i2c_address(0x2A)
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected"),
+    [
+        ("bank", []),
+        ("read", ["mode"]),
+        ("write", ["mode", "09=02"]),
+        ("wake-read", ["mode", "09=02", "poll", "mode"]),
+    ],
+)
+def test_failed_power_change_stops_at_first_error(
+    open_sensor: Callable[[str], VL53L8CX],
+    tmp_path: Path,
+    fault: str,
+    expected: list[str],
+) -> None:
+    path = tmp_path / "power"
+    with (
+        path.open("w") as log,
+        open_sensor(f"power-log:{log.fileno()}:{fault}") as sensor,
+    ):
+        change = sensor.sleep
+        if fault == "wake-read":
+            sensor.sleep()
+            change = sensor.wake
+        with pytest.raises(OSError) as error:
+            change()
+        assert error.value.errno == errno.EREMOTEIO
+        assert sensor.closed
+    assert path.read_text().splitlines() == ["init", *expected]
+
+
+def test_wake_timeout_closes_session(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
+) -> None:
+    with (
+        (tmp_path / "power").open("w") as log,
+        open_sensor(f"power-log:{log.fileno()}:wake-timeout") as sensor,
+    ):
+        sensor.sleep()
+        with pytest.raises(TimeoutError) as error:
+            sensor.wake()
+        assert error.value.errno == errno.ETIMEDOUT
+        assert sensor.closed
 
 
 @pytest.mark.parametrize(
@@ -819,6 +937,7 @@ def test_failed_stop_blocks_restart_and_close_releases_fd(
         assert stop_error.value.errno == error_number
         with pytest.raises(RuntimeError):
             sensor.start()
+        _assert_power_changes_rejected(sensor)
         with pytest.raises(error_type):
             sensor.close()
         assert sensor.closed

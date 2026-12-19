@@ -256,8 +256,8 @@ class VL53L8CX:
         Raises:
             TypeError: The config or one of its fields has the wrong type.
             ValueError: A setting or combination of settings is unsupported.
-            RuntimeError: The sensor is closed or the previous session needs
-                to be stopped.
+            RuntimeError: The sensor is closed, asleep, disabled through LP,
+                or the previous session needs to be stopped.
             OSError: The sensor could not be configured or started.
         """
         if not isinstance(config, RangingConfig):
@@ -268,10 +268,32 @@ class VL53L8CX:
         """Pulse the configured SYNC line during a synchronized ranging session."""
         self._session.trigger()
 
+    def sleep(self) -> None:
+        """Put the stopped sensor to sleep while retaining its firmware.
+
+        The session stays open. Calling sleep() again has no effect.
+
+        Raises:
+            RuntimeError: The sensor is closed, ranging, or disabled through LP.
+            OSError: The power transition failed and the session was closed.
+        """
+        self._session.sleep()
+
+    def wake(self) -> None:
+        """Wake the sensor and leave it idle until start() is called.
+
+        Calling wake() on an idle, awake sensor has no effect.
+
+        Raises:
+            RuntimeError: The sensor is closed, ranging, or disabled through LP.
+            OSError: The power transition failed and the session was closed.
+        """
+        self._session.wake()
+
     def set_lp(self, enabled: bool) -> None:
         """Enable or disable I2C communication through the configured LP line.
 
-        Call this while ranging is stopped. True drives LP high and enables
+        Call this while awake and stopped. True drives LP high and enables
         I2C communication. False drives LP low and disables communication.
         """
         self._session.set_lp(enabled)
@@ -316,7 +338,7 @@ class VL53L8CX:
         self._session.stop()
 
     def close(self) -> None:
-        """Stop any active ranging session and close the device."""
+        """Release the device, stopping active ranging or leaving it asleep."""
         self._session.close()
 
     def __enter__(self) -> Self:

@@ -264,6 +264,51 @@ def test_gpio_distances(
     ]
 
 
+@pytest.mark.parametrize(
+    ("bus", "args", "option"),
+    [
+        ("i2c", ("--address", "0x2a"), 0x2A),
+        ("spi", ("--speed-hz", "1000000"), 1_000_000),
+    ],
+)
+def test_sleep_wake(
+    backend: Mock,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    bus: str,
+    args: tuple[str, ...],
+    option: int,
+) -> None:
+    session = backend.open.return_value
+    monkeypatch.setattr("time.sleep", session.pause)
+    session.read.side_effect = [
+        frame_data(8),
+        frame_data(8, 200),
+        frame_data(8),
+        {**frame_data(8, 300), "target_status": ((4,),) + ((5,),) * 63},
+    ]
+    run_example("sleep_wake.py", "--bus", bus, "--grid-size", "8", *args)
+    backend.open.assert_called_once_with("/dev/mock", bus, option, 1)
+    config = RangingConfig(grid_size=8)
+    assert session.mock_calls == [
+        call.start(config),
+        call.read(1.0),
+        call.read(1.0),
+        call.stop(),
+        call.sleep(),
+        call.pause(1),
+        call.wake(),
+        call.start(config),
+        call.read(1.0),
+        call.read(1.0),
+        call.close(),
+    ]
+    assert capsys.readouterr().out.splitlines() == [
+        f"Before sleep (mm): {list(range(200, 264))}",
+        f"After wake (mm): {[None, *range(301, 364)]}",
+    ]
+
+
 def test_change_address_without_gpio(backend: Mock) -> None:
     backend.probe.return_value = True
     run_example("change_i2c_address.py", "--address", "0x30", "--test-address", "0x2a")
