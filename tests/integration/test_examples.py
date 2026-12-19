@@ -5,7 +5,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from vl53l8cx import I2C, SPI, Output, RangingConfig
+from vl53l8cx import I2C, SPI, Output, RangingConfig, TargetOrder
 from vl53l8cx import sensor as sensor_module
 
 
@@ -92,10 +92,10 @@ def test_selected_outputs(
     }
     session.read.side_effect = [
         {**frame_data(8, 200), **extra_outputs},
-        {**frame_data(8), **extra_outputs},
+        {**frame_data(8), **extra_outputs, "target_count": (0,) + (1,) * 63},
     ]
     run_example("range_outputs.py", "--bus", bus, "--grid-size", "8", *args)
-    backend.open.assert_called_once_with("/dev/mock", bus, option)
+    backend.open.assert_called_once_with("/dev/mock", bus, option, 1)
     session.start.assert_called_once_with(
         RangingConfig(
             grid_size=8,
@@ -105,9 +105,115 @@ def test_selected_outputs(
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 65
     assert lines[0] == "Silicon temperature: 24 C"
+    assert lines[1] == "zone  0: targets=0"
     assert lines[-1] == (
         "zone 63:  163 mm  status=  5  targets=1  signal=42 kcps/SPAD  sigma=7 mm"
     )
+
+
+@pytest.mark.parametrize(
+    ("bus", "option"), [("i2c", I2C().address), ("spi", SPI().speed_hz)]
+)
+def test_multiple_targets(
+    backend: Mock,
+    capsys: pytest.CaptureFixture[str],
+    bus: str,
+    option: int,
+) -> None:
+    session = backend.open.return_value
+    frame = {
+        "grid_size": 4,
+        "target_slots": 2,
+        "silicon_temperature_c": 24,
+        "target_count": (0, 1, 3, 2) + (0,) * 12,
+        "distance_mm": ((900, 150),) * 16,
+        "target_status": ((255, 255), (5, 5), (5, 5), (9, 5)) + ((255, 255),) * 12,
+    }
+    session.read.side_effect = [{**frame, "target_count": (0,) * 16}, frame]
+    run_example("range_multi_target.py", "--bus", bus)
+    backend.open.assert_called_once_with("/dev/mock", bus, option, 2)
+    session.start.assert_called_once_with(
+        RangingConfig(target_order=TargetOrder.STRONGEST)
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [
+        "zone  0: targets=0",
+        "zone  1: targets=1",
+        "  slot 0: 900 mm",
+        "zone  2: targets=3",
+        "  slot 0: 900 mm",
+        "  slot 1: 150 mm",
+        "zone  3: targets=2",
+        "  slot 0: status=9",
+        "  slot 1: 150 mm",
+        *(f"zone {zone:2}: targets=0" for zone in range(4, 16)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("bus", "args", "option"),
+    [
+        ("i2c", ("--address", "0x2a"), 0x2A),
+        ("spi", ("--speed-hz", "1000000"), 1_000_000),
+    ],
+)
+def test_multi_target_options(
+    backend: Mock,
+    capsys: pytest.CaptureFixture[str],
+    bus: str,
+    args: tuple[str, ...],
+    option: int,
+) -> None:
+    session = backend.open.return_value
+    session.read.return_value = {
+        "grid_size": 8,
+        "target_slots": 4,
+        "silicon_temperature_c": 24,
+        "target_count": (0,) * 63 + (4,),
+        "distance_mm": ((150, 900, 1600, 2300),) * 64,
+        "target_status": ((5, 5, 5, 5),) * 64,
+    }
+    run_example(
+        "range_multi_target.py",
+        "--bus",
+        bus,
+        "--grid-size",
+        "8",
+        "--target-slots",
+        "4",
+        "--target-order",
+        "closest",
+        *args,
+    )
+    backend.open.assert_called_once_with("/dev/mock", bus, option, 4)
+    session.start.assert_called_once_with(
+        RangingConfig(grid_size=8, target_order=TargetOrder.CLOSEST)
+    )
+    assert capsys.readouterr().out.splitlines()[-5:] == [
+        "zone 63: targets=4",
+        "  slot 0: 150 mm",
+        "  slot 1: 900 mm",
+        "  slot 2: 1600 mm",
+        "  slot 3: 2300 mm",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("name", "option", "value"),
+    [
+        ("range_outputs.py", "--target-slots", "2"),
+        ("range_multi_target.py", "--target-slots", "0"),
+        ("range_multi_target.py", "--target-slots", "5"),
+        ("range_multi_target.py", "--target-order", "farthest"),
+    ],
+)
+def test_reject_invalid_target_options(
+    backend: Mock, name: str, option: str, value: str
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        run_example(name, "--bus", "spi", option, value)
+    assert error.value.code == 2
+    backend.open.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -162,7 +268,7 @@ def test_change_address_without_gpio(backend: Mock) -> None:
     backend.probe.return_value = True
     run_example("change_i2c_address.py", "--address", "0x30", "--test-address", "0x2a")
     assert backend.mock_calls == [
-        call.open("/dev/mock", "i2c", 0x30),
+        call.open("/dev/mock", "i2c", 0x30, 1),
         call.open().set_i2c_address(0x2A),
         call.probe("/dev/mock", "i2c", 0x2A),
         call.open().set_i2c_address(0x30),

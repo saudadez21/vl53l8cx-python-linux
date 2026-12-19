@@ -1,6 +1,8 @@
 # Cubie A7S with a Pololu #3419 carrier
 
 This example uses TWI7 for I2C and SPI1 CS0 for SPI.
+[Polling tests on this setup](../validation.md#polling-throughput) recorded
+intermittent read errors on SPI and none on I2C.
 
 ## Power and wiring
 
@@ -44,8 +46,6 @@ wiring above. Apply any changes and reboot.
 After reboot, [check device access](../hardware.md#check-device-access),
 [install the driver](../../README.md#installation),
 and [test the connection](../../README.md#check-the-connection).
-[Polling tests on this setup](../validation.md#polling-throughput) recorded
-intermittent read errors on SPI and none on I2C.
 
 ## Auxiliary GPIO on the 30-pin header
 

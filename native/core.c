@@ -146,10 +146,13 @@ static vl53l8cx_result request_pins(vl53l8cx_sensor *sensor, const vl53l8cx_pins
 }
 
 vl53l8cx_result vl53l8cx_sensor_open(const vl53l8cx_endpoint *endpoint,
-                                     const vl53l8cx_pins *pins,
+                                     const vl53l8cx_pins *pins, uint32_t target_slots,
                                      vl53l8cx_sensor **out_sensor)
 {
     *out_sensor = NULL;
+    if (target_slots < 1 || target_slots > VL53L8CX_NB_TARGET_PER_ZONE) {
+        return invalid_argument("target_slots must be between 1 and 4");
+    }
     if (pins != NULL && pins->lp.chip != NULL && endpoint->bus != VL53L8CX_BUS_I2C) {
         return invalid_argument("LP GPIO requires I2C");
     }
@@ -170,6 +173,7 @@ vl53l8cx_result vl53l8cx_sensor_open(const vl53l8cx_endpoint *endpoint,
     }
 
     sensor->bus = endpoint->bus;
+    sensor->config.platform.target_slots = (uint8_t)target_slots;
     sensor->interrupt_fd = -1;
     sensor->config.platform.sync_fd = -1;
     sensor->lp_fd = -1;
@@ -519,6 +523,7 @@ static vl53l8cx_result read_locked(vl53l8cx_sensor *sensor, vl53l8cx_frame *fram
     }
 
     frame->resolution = sensor->config.platform.ranging_resolution;
+    frame->target_slots = sensor->config.platform.target_slots;
     frame->outputs = sensor->config.platform.outputs;
     return result;
 }

@@ -62,6 +62,7 @@ typedef struct {
 
 typedef struct {
     uint8_t resolution;
+    uint8_t target_slots;
     uint32_t outputs;
     VL53L8CX_ResultsData data;
 } vl53l8cx_frame;
@@ -72,7 +73,7 @@ typedef bool (*vl53l8cx_cancel_read)(void *context);
 vl53l8cx_result vl53l8cx_sensor_probe(const vl53l8cx_endpoint *endpoint,
                                       bool *detected);
 vl53l8cx_result vl53l8cx_sensor_open(const vl53l8cx_endpoint *endpoint,
-                                     const vl53l8cx_pins *pins,
+                                     const vl53l8cx_pins *pins, uint32_t target_slots,
                                      vl53l8cx_sensor **sensor);
 vl53l8cx_result vl53l8cx_sensor_start(vl53l8cx_sensor *sensor,
                                       const vl53l8cx_ranging_config *settings,

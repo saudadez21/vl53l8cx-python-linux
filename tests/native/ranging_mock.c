@@ -103,15 +103,46 @@ static int frame_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t 
                        uint32_t size)
 {
     (void)platform;
+    /* Only single-block DCI writes have a matching payload length. */
     if (reg + size == VL53L8CX_UI_CMD_END + 1 && size >= 12) {
         if (size == 12) {
             dci_index = ((uint16_t)data[0] << 8) | data[1];
-        } else if (dci_log_fd >= 0 && write(dci_log_fd, data, size) != size) {
+        } else if (dci_log_fd >= 0 &&
+                   size == 12U + (((uint32_t)data[2] << 4) | (data[3] >> 4)) &&
+                   write(dci_log_fd, data, size) != size) {
             return EIO;
         }
     }
     return 0;
 }
+
+/* Minimal boot replies for the real ULD initialization and target setup. */
+static int boot_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
+                     uint32_t size)
+{
+    memset(data, 0, size);
+    if (reg == 0x06 && size == 1) {
+        data[0] = 1;
+    } else if (reg == 0x21 && size == 1) {
+        data[0] = 4;
+    } else if (reg == 0x2ffc && size == 4) {
+        memcpy(data, "\x0c\x0b\x6c\x9e", 4); /* Pinned firmware checksum. */
+    } else if (reg == VL53L8CX_UI_CMD_STATUS && size == 4) {
+        data[0] = 2;
+        data[1] = 3;
+    } else if (reg == VL53L8CX_UI_CMD_START && dci_index == VL53L8CX_DCI_FW_NB_TARGET &&
+               size == 28) {
+        memset(data + 4, 0xa5, 16);
+    } else {
+        return mock_read(platform, reg, data, size);
+    }
+    return 0;
+}
+
+static const vl53l8cx_transport_ops boot_transport = {
+    .read = boot_read,
+    .write = frame_write,
+};
 
 static const vl53l8cx_transport_ops frame_transport = {
     .read = frame_read,
@@ -144,9 +175,11 @@ static int mock_open(VL53L8CX_Platform *platform, const char *device)
     decoder_size = 0;
     int offset = 0;
     int unexpected_go2_status;
-    if ((sscanf(device, "frame-stream:%d:%n", &dci_log_fd, &offset) == 1 ||
-         sscanf(device, "decode-frames:%u:%n", &decoder_size, &offset) == 1) &&
-        offset > 0) {
+    if (sscanf(device, "boot-log:%d", &dci_log_fd) == 1) {
+        transport = &boot_transport;
+    } else if ((sscanf(device, "frame-stream:%d:%n", &dci_log_fd, &offset) == 1 ||
+                sscanf(device, "decode-frames:%u:%n", &decoder_size, &offset) == 1) &&
+               offset > 0) {
         path = device + offset;
         transport = &frame_transport;
     } else if (sscanf(device, "stop-unexpected:%d", &unexpected_go2_status) == 1 &&
@@ -187,8 +220,13 @@ int __wrap_vl53l8cx_spi_open(VL53L8CX_Platform *platform, const char *device,
     return error;
 }
 
+uint8_t __real_vl53l8cx_init(VL53L8CX_Configuration *device);
+
 uint8_t __wrap_vl53l8cx_init(VL53L8CX_Configuration *device)
 {
+    if (device->platform.transport == &boot_transport) {
+        return __real_vl53l8cx_init(device);
+    }
     if (init_failure) {
         device->platform.io_error = EREMOTEIO;
         return VL53L8CX_STATUS_ERROR;

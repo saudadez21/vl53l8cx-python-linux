@@ -86,15 +86,15 @@ and no other program using the sensor.
 If the command prints `VL53L8CX detected`, [read a frame](ranging.md).
 The probe checks the device and revision IDs without loading firmware.
 In Python, `probe()` returns `True` for a match and `False` for different
-IDs. Device access and transfer failures raise `OSError`. Invalid settings
-raise `ValueError` or `TypeError`.
+IDs. Device access and transfer failures raise `OSError`.
 
 ## Change the I2C address
 
 Choose an unused 7-bit address from `0x08` to `0x77`. If several sensors
-share an address on the same bus, hold the other sensors'
-[LP pins](gpio.md#control-i2c-with-lp) low before opening the sensor you
-want to configure. Assign it a unique address before enabling the next one.
+share an address on the same bus, use separate GPIO lines to hold the
+other sensors' [LP pins](gpio.md#control-i2c-with-lp) low before opening
+the sensor you want to configure. Assign it a unique address before
+enabling the next one.
 
 To test a new address, run the [address example](../examples/change_i2c_address.py).
 It verifies the sensor ID at `0x2a`, then restores and checks the original
@@ -124,6 +124,7 @@ pass `bus=I2C(address=0x2a)` to `VL53L8CX.open()`. A power cycle restores
 | `No module named 'vl53l8cx'` | Return to the repository directory and run `. .venv/bin/activate`. If needed, repeat the [installation](../README.md#installation). |
 | `No such file or directory` when opening the device | List the [I2C](#i2c) or [SPI](#spi) devices again. Check the path, controller, pin settings, and driver. |
 | `Permission denied` | [Check device access](#check-device-access) in your current login. |
+| `request INT GPIO`, `request SYNC GPIO`, or `request LP GPIO` | Check the GPIO chip path, line offset, permissions, and whether another program is using the line. |
 | No I2C response | Check power, common ground, interface selection, SDA/SCL, and pull-ups. Use `0x29` for the default address (ST write address byte `0x52`). Each device on the bus needs a unique address. |
 | `Device and revision IDs do not match the VL53L8CX` | Check the sensor model and selected bus. For SPI, also check MOSI/MISO, chip select, and clock speed. |
 | Probe succeeds but the read times out | Try [the default settings](ranging.md#start-ranging) without external triggers. Check power and wiring during ranging. |

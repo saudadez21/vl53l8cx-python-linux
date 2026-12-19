@@ -5,9 +5,14 @@ Use [INT](#wait-for-a-frame-with-int) to wait for new data,
 [LP](#control-i2c-with-lp) to disable I2C on one sensor.
 
 Power off before wiring.
-In the [Cubie A7S setup](hardware/cubie-a7s.md#auxiliary-gpio-on-the-30-pin-header),
-INT connects to physical pin 11, which corresponds to offset 33 on
-`/dev/gpiochip0`. The paths and offsets depend on your board and wiring.
+
+The examples below use the
+[Cubie A7S GPIO assignments](hardware/cubie-a7s.md#auxiliary-gpio-on-the-30-pin-header).
+For example, physical pin 11 corresponds to offset 33 on `/dev/gpiochip0`.
+
+Use [`gpioinfo`](https://libgpiod.readthedocs.io/en/master/gpio_tools.html)
+to match your board's pinout to the available GPIO chips, line names,
+and offsets. On Debian, install it with `sudo apt install gpiod`.
 
 The Python API reserves each `GPIOLine(chip, offset)` passed to
 `open(..., pins=Pins(...))` until close. It requires the Linux GPIO
@@ -15,20 +20,21 @@ character device v2 interface.
 
 ## Wait for a frame with INT
 
-With `Pins(interrupt=...)`, `read()` waits for a falling edge and also
-checks periodically for a frame. To verify the INT signal itself, run the
+With `Pins(interrupt=...)`, `read()` waits for a falling edge on INT.
+Periodic polling can still return a frame if no edge arrives.
+To verify the INT signal, run the
 [GPIO hardware tests](validation.md#optional-gpio-hardware-tests).
 
 **I2C**
 
 ```sh
-python examples/range_interrupt.py /dev/i2c-7 --bus i2c --gpio-chip /dev/gpiochip0 --gpio-offset 33 --grid-size 8
+python examples/range_interrupt.py /dev/i2c-7 --bus i2c --gpio-chip /dev/gpiochip0 --gpio-offset 33
 ```
 
 **SPI**
 
 ```sh
-python examples/range_interrupt.py /dev/spidev1.0 --bus spi --gpio-chip /dev/gpiochip0 --gpio-offset 33 --grid-size 8
+python examples/range_interrupt.py /dev/spidev1.0 --bus spi --gpio-chip /dev/gpiochip0 --gpio-offset 33
 ```
 
 ## Trigger a frame with SYNC

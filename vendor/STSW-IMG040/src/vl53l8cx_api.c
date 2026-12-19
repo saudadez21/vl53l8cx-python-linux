@@ -245,7 +245,7 @@ uint8_t vl53l8cx_init(
 		VL53L8CX_Configuration		*p_dev)
 {
 	uint8_t tmp, status = VL53L8CX_STATUS_OK;
-	uint8_t pipe_ctrl[] = {VL53L8CX_NB_TARGET_PER_ZONE, 0x00, 0x01, 0x00};
+	uint8_t pipe_ctrl[] = {p_dev->platform.target_slots, 0x00, 0x01, 0x00};
 	uint32_t single_range = 0x01;
 	uint32_t crc_checksum = 0x00;
 
@@ -394,12 +394,11 @@ uint8_t vl53l8cx_init(
 
 	status |= vl53l8cx_dci_write_data(p_dev, (uint8_t*)&pipe_ctrl,
 		VL53L8CX_DCI_PIPE_CONTROL, (uint16_t)sizeof(pipe_ctrl));
-#if VL53L8CX_NB_TARGET_PER_ZONE != 1
-	tmp = VL53L8CX_NB_TARGET_PER_ZONE;
+	/* Match VL53L8CX_FW_NBTAR_RANGING in the ULD default configuration.
+	 * The firmware processes two targets even for a single output slot. */
+	tmp = p_dev->platform.target_slots == 1 ? 2 : p_dev->platform.target_slots;
 	status |= vl53l8cx_dci_replace_data(p_dev, p_dev->temp_buffer,
-		VL53L8CX_DCI_FW_NB_TARGET, 16,
-	(uint8_t*)&tmp, 1, 0x0C);
-#endif
+		VL53L8CX_DCI_FW_NB_TARGET, 16, &tmp, 1, 0x0C);
 
 	status |= vl53l8cx_dci_write_data(p_dev, (uint8_t*)&single_range,
 			VL53L8CX_DCI_SINGLE_RANGE,
@@ -537,7 +536,8 @@ uint8_t vl53l8cx_start_ranging(
 		0x00000000U,
 		0xC0000000U};
 	uint32_t output[VL53L8CX_OUTPUT_LIST_SIZE];
-	p_dev->data_read_size = vl53l8cx_output_list(output, output_bh_enable[0], resolution);
+	p_dev->data_read_size = vl53l8cx_output_list(output, output_bh_enable[0],
+			resolution, p_dev->platform.target_slots);
 
 	status |= vl53l8cx_dci_write_data(p_dev,
 			(uint8_t*)&(output), VL53L8CX_DCI_OUTPUT_LIST,
@@ -699,10 +699,12 @@ uint8_t vl53l8cx_get_ranging_data(
 {
 	const uint32_t frame_size = p_dev->data_read_size;
 	const uint8_t zones = p_dev->platform.ranging_resolution;
+	const uint8_t slots = p_dev->platform.target_slots;
 	uint16_t header_id, footer_id;
 
 	if((frame_size < VL53L8CX_FRAME_HEADER_SIZE + VL53L8CX_FRAME_TRAILER_SIZE)
 			|| (frame_size > sizeof(p_dev->temp_buffer))
+			|| (slots == 0) || (slots > VL53L8CX_NB_TARGET_PER_ZONE)
 			|| (frame_size > UINT16_MAX) || (frame_size % sizeof(uint32_t) != 0)
 			|| ((zones != VL53L8CX_RESOLUTION_4X4) && (zones != VL53L8CX_RESOLUTION_8X8)))
 	{
@@ -751,13 +753,10 @@ uint8_t vl53l8cx_get_ranging_data(
 		if((outputs & (1U << VL53L8CX_OUT_TARGET_STATUS))
 				&& (p_results->nb_target_detected[i] == 0))
 		{
-			for(uint32_t j = 0; j < VL53L8CX_NB_TARGET_PER_ZONE; j++)
-			{
-				p_results->target_status[i * VL53L8CX_NB_TARGET_PER_ZONE + j] = 255;
-			}
+			(void)memset(&p_results->target_status[i * slots], 255, slots);
 		}
 	}
-	for(uint32_t i = 0; i < zones * VL53L8CX_NB_TARGET_PER_ZONE; i++)
+	for(uint32_t i = 0; i < zones * slots; i++)
 	{
 		if(outputs & (1U << VL53L8CX_OUT_DISTANCE))
 		{

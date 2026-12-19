@@ -9,6 +9,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import FrozenInstanceError, asdict
 from gc import collect
 from importlib.util import module_from_spec, spec_from_file_location
+from itertools import batched
 from pathlib import Path
 from select import select
 from struct import calcsize, pack, unpack
@@ -58,7 +59,7 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
         "vl53l8cx_start_ranging",
         "nanosleep",
     ]
-    # Frame streams exercise the real ULD start and size negotiation.
+    # Boot and frame fixtures exercise the real ULD initialization and start.
     subprocess.run(
         [
             *compiler,
@@ -106,8 +107,10 @@ def open_sensor(
     monkeypatch.setattr(sensor_module, "_native", native)
     bus = request.param
 
-    def open_device(device: str, *, pins: Pins | None = None) -> VL53L8CX:
-        return VL53L8CX.open(device, bus=bus, pins=pins)
+    def open_device(
+        device: str, *, pins: Pins | None = None, target_slots: int = 1
+    ) -> VL53L8CX:
+        return VL53L8CX.open(device, bus=bus, pins=pins, target_slots=target_slots)
 
     return open_device
 
@@ -120,24 +123,28 @@ def _wire_payload(payload: bytes) -> bytes:
     return b"".join(payload[i : i + 4][::-1] for i in range(0, len(payload), 4))
 
 
-def _expected_frame(zones: int) -> tuple[tuple[int, ...], ...]:
+def _expected_frame(zones: int, slots: int) -> tuple[tuple[int, ...], ...]:
+    # The second zone is full. Later zones have one target and spare slots
+    # whose firmware-reported statuses must be preserved.
+    statuses = (255,) * slots + (9,) + (5,) * (slots - 1)
+    statuses += ((5,) + (13,) * (slots - 1)) * (zones - 2)
     return (
-        (-1, *range(250, 250 + zones - 1)),
-        (255, 9) + (5,) * (zones - 2),
-        (0, 2) + (1,) * (zones - 2),
+        (-1, *range(600, 600 - (zones * slots - 1), -1)),
+        statuses,
+        (0, max(2, slots)) + (1,) * (zones - 2),
     )
 
 
-# Firmware order after the three mandatory blocks.
+# Firmware order, single-target ID, multi-target ID and payload format.
 _OUTPUT_BLOCKS = (
-    (Output.AMBIENT_PER_SPAD, 0x54D0, "I"),
-    (Output.SPADS_ENABLED, 0x55D0, "I"),
-    (Output.TARGET_COUNT, 0xDB84, "B"),
-    (Output.SIGNAL_PER_SPAD, 0xDBC4, "I"),
-    (Output.RANGE_SIGMA, 0xDEC4, "H"),
-    (Output.DISTANCE, 0xDF44, "h"),
-    (Output.REFLECTANCE, 0xE044, "B"),
-    (Output.TARGET_STATUS, 0xE084, "B"),
+    (Output.AMBIENT_PER_SPAD, 0x54D0, 0x54D0, "I"),
+    (Output.SPADS_ENABLED, 0x55D0, 0x55D0, "I"),
+    (Output.TARGET_COUNT, 0xDB84, 0x57D0, "B"),
+    (Output.SIGNAL_PER_SPAD, 0xDBC4, 0x5890, "I"),
+    (Output.RANGE_SIGMA, 0xDEC4, 0x6490, "H"),
+    (Output.DISTANCE, 0xDF44, 0x6690, "h"),
+    (Output.REFLECTANCE, 0xE044, 0x6A90, "B"),
+    (Output.TARGET_STATUS, 0xE084, 0x6B90, "B"),
 )
 
 
@@ -147,18 +154,21 @@ def _wire_outputs(outputs: Output) -> Output:
     return outputs
 
 
-def _wire_frame(zones: int, stream: int, outputs: Output = Output.DEFAULT) -> bytes:
-    distances, statuses, counts = _expected_frame(zones)
+def _wire_frame(
+    zones: int, stream: int, outputs: Output = Output.DEFAULT, slots: int = 1
+) -> bytes:
+    distances, statuses, counts = _expected_frame(zones, slots)
+    targets = zones * slots
     frame_id = b"\0\0\x41\x23"
     raw = {
         Output.AMBIENT_PER_SPAD: [2048 * (i + 3) + 1 for i in range(zones)],
         Output.SPADS_ENABLED: [0x80000000 + i for i in range(zones)],
         Output.TARGET_COUNT: counts,
-        Output.SIGNAL_PER_SPAD: [2048 * (i + 50) + 1024 for i in range(zones)],
-        Output.RANGE_SIGMA: [128 * (i + 260) + 127 for i in range(zones)],
+        Output.SIGNAL_PER_SPAD: [2048 * (i + 50) + 1024 for i in range(targets)],
+        Output.RANGE_SIGMA: [128 * (i + 256) + 127 for i in range(targets)],
         Output.DISTANCE: [d * 4 for d in distances],
-        Output.REFLECTANCE: [2 * i + 1 for i in range(zones)],
-        Output.TARGET_STATUS: (6, *statuses[1:]),  # No target in zone 0 overrides 6.
+        Output.REFLECTANCE: [2 * (i % 128) + 1 for i in range(targets)],
+        Output.TARGET_STATUS: (6,) * slots + statuses[slots:],  # Empty zone 0.
     }
     blocks = [
         bytes((stream, 0x05, 0x05, 0x10)) + bytes(4) + frame_id + bytes(4),
@@ -166,10 +176,12 @@ def _wire_frame(zones: int, stream: int, outputs: Output = Output.DEFAULT) -> by
         _block_header(0x54B4, 12) + bytes(11) + pack("b", -7),
         _block_header(0x54C0, 4) + bytes(4),
     ]
-    for flag, index, kind in _OUTPUT_BLOCKS:
+    for flag, single, multi, kind in _OUTPUT_BLOCKS:
         if _wire_outputs(outputs) & flag:
-            blocks.append(_block_header(index, zones, calcsize(kind)))
-            blocks.append(_wire_payload(pack(f"<{zones}{kind}", *raw[flag])))
+            index = single if slots == 1 else multi
+            count = len(raw[flag])
+            blocks.append(_block_header(index, count, calcsize(kind)))
+            blocks.append(_wire_payload(pack(f"<{count}{kind}", *raw[flag])))
     return b"".join(blocks) + b"\0\0\x0f\xf0" + frame_id
 
 
@@ -179,16 +191,28 @@ def _frame_device(path: Path, frame_size: int, *frames: bytes, dci_fd: int = -1)
 
 
 def _assert_frame(
-    frame: RangingFrame, grid_size: int, outputs: Output = Output.DEFAULT
+    frame: RangingFrame,
+    grid_size: int,
+    outputs: Output = Output.DEFAULT,
+    slots: int = 1,
 ) -> None:
     zones = grid_size**2
-    distances, statuses, counts = _expected_frame(zones)
+    targets = zones * slots
+    distances, statuses, counts = _expected_frame(zones, slots)
     assert frame.grid_size == grid_size
-    assert frame.target_slots == 1
+    assert frame.target_slots == slots
     assert frame.silicon_temperature_c == -7
     fields = (
-        (Output.DISTANCE, frame.distance_mm, tuple((d,) for d in distances)),
-        (Output.TARGET_STATUS, frame.target_status, tuple((s,) for s in statuses)),
+        (
+            Output.DISTANCE,
+            frame.distance_mm,
+            tuple(batched(distances, slots, strict=True)),
+        ),
+        (
+            Output.TARGET_STATUS,
+            frame.target_status,
+            tuple(batched(statuses, slots, strict=True)),
+        ),
         (Output.TARGET_COUNT, frame.target_count, counts),
         (
             Output.AMBIENT_PER_SPAD,
@@ -203,24 +227,24 @@ def _assert_frame(
         (
             Output.SIGNAL_PER_SPAD,
             frame.signal_per_spad_kcps,
-            tuple((50 + i,) for i in range(zones)),
+            tuple(batched(range(50, 50 + targets), slots, strict=True)),
         ),
         (
             Output.RANGE_SIGMA,
             frame.range_sigma_mm,
-            tuple((260 + i,) for i in range(zones)),
+            tuple(batched(range(256, 256 + targets), slots, strict=True)),
         ),
         (
             Output.REFLECTANCE,
             frame.reflectance_percent,
-            tuple((i,) for i in range(zones)),
+            tuple(batched((i % 128 for i in range(targets)), slots, strict=True)),
         ),
     )
     for flag, actual, expected in fields:
         assert actual == (expected if outputs & flag else None), flag.name
 
 
-def _assert_output_writes(trace: bytes, zones: int, outputs: Output, size: int) -> None:
+def _dci_writes(trace: bytes) -> dict[int, bytes]:
     writes = {}
     while trace:
         index, length = unpack(">HH", trace[:4])
@@ -228,41 +252,75 @@ def _assert_output_writes(trace: bytes, zones: int, outputs: Output, size: int) 
         writes[index] = trace[4 : 4 + length]
         trace = trace[12 + length :]
 
+    return writes
+
+
+@pytest.mark.parametrize("slots", [1, 2, 3, 4])
+def test_initialize_target_slots(
+    open_sensor: Callable[..., VL53L8CX], tmp_path: Path, slots: int
+) -> None:
+    path = tmp_path / "dci"
+    with (
+        path.open("wb") as log,
+        open_sensor(f"boot-log:{log.fileno()}", target_slots=slots),
+    ):
+        writes = _dci_writes(path.read_bytes())
+        assert writes[0xDB80] == bytes((0, 1, 0, slots))
+        # The one-slot pipeline still processes two targets internally.
+        # Offset 12 in the last big-endian word. Keep the other bytes.
+        assert writes[0x5478] == b"\xa5" * 15 + bytes((max(2, slots),))
+
+
+def _assert_output_writes(
+    trace: bytes, zones: int, outputs: Output, size: int, slots: int
+) -> None:
+    writes = _dci_writes(trace)
     headers = writes[0xD980]
     assert len(headers) == 12 * 4
     assert headers[:12] == pack(">III", 0xD, 0x54B400C0, 0x54C00040)
     mask = 0x07
-    for bit, (flag, index, kind) in enumerate(_OUTPUT_BLOCKS, start=3):
+    per_zone = Output.AMBIENT_PER_SPAD | Output.SPADS_ENABLED | Output.TARGET_COUNT
+    for bit, (flag, single, multi, kind) in enumerate(_OUTPUT_BLOCKS, start=3):
+        index = single if slots == 1 else multi
+        header = headers[bit * 4 : bit * 4 + 4]
+        assert header[:2] == pack(">H", index)
         if _wire_outputs(outputs) & flag:
             mask |= 1 << bit
-            assert headers[bit * 4 : bit * 4 + 4] == _block_header(
-                index, zones, calcsize(kind)
-            )
+            count = zones if flag & per_zone else zones * slots
+            assert header == _block_header(index, count, calcsize(kind))
+    assert headers[-4:] == pack(">I", 0xD85808C0 if slots == 1 else 0xCC5008C0)
     assert writes[0xD968] == pack(">II", size, 13)
     assert writes[0xD970] == pack(">IIII", mask, 0, 0, 0xC0000000)
 
 
 @pytest.mark.parametrize("grid_size", [4, 8])
 @pytest.mark.parametrize(
-    ("outputs", "size4", "size8"),
+    ("slots", "outputs", "size4", "size8"),
     [
-        (Output.DEFAULT, 128, 320),
-        (Output.ALL, 388, 1300),
-        (Output.AMBIENT_PER_SPAD, 120, 312),
-        (Output.SPADS_ENABLED, 120, 312),
-        (Output.TARGET_COUNT, 72, 120),
-        (Output.SIGNAL_PER_SPAD, 120, 312),
-        (Output.RANGE_SIGMA, 88, 184),
-        (Output.DISTANCE, 88, 184),
-        (Output.REFLECTANCE, 72, 120),
-        (Output.TARGET_STATUS, 92, 188),
-        (Output.DEFAULT | Output.SIGNAL_PER_SPAD | Output.RANGE_SIGMA, 232, 712),
+        (1, Output.DEFAULT, 128, 320),
+        (1, Output.ALL, 388, 1300),
+        (1, Output.AMBIENT_PER_SPAD, 120, 312),
+        (1, Output.SPADS_ENABLED, 120, 312),
+        (1, Output.TARGET_COUNT, 72, 120),
+        (1, Output.SIGNAL_PER_SPAD, 120, 312),
+        (1, Output.RANGE_SIGMA, 88, 184),
+        (1, Output.DISTANCE, 88, 184),
+        (1, Output.REFLECTANCE, 72, 120),
+        (1, Output.TARGET_STATUS, 92, 188),
+        (1, Output.DEFAULT | Output.SIGNAL_PER_SPAD | Output.RANGE_SIGMA, 232, 712),
+        (2, Output.ALL, 548, 1940),
+        (3, Output.ALL, 708, 2580),
+        (4, Output.ALL, 868, 3220),
+        (4, Output.DEFAULT, 272, 896),
+        (3, Output.TARGET_STATUS, 124, 316),
+        (4, Output.DISTANCE, 184, 568),
     ],
 )
 def test_output_selection_and_restart(
-    open_sensor: Callable[[str], VL53L8CX],
+    open_sensor: Callable[..., VL53L8CX],
     tmp_path: Path,
     grid_size: int,
+    slots: int,
     outputs: Output,
     size4: int,
     size8: int,
@@ -270,26 +328,43 @@ def test_output_selection_and_restart(
     path = tmp_path / "frames"
     log = tmp_path / "dci"
     size = size4 if grid_size == 4 else size8
-    selected = _wire_frame(grid_size**2, 1, outputs)
+    selected = _wire_frame(grid_size**2, 1, outputs, slots)
     assert len(selected) == size
-    default = pack(">H", 128) + _wire_frame(16, 1)
+    default = _wire_frame(16, 1, slots=slots)
+    restart = pack(">H", len(default)) + default
     with (
         log.open("wb") as writes,
         open_sensor(
-            _frame_device(path, size, selected, default, dci_fd=writes.fileno())
+            _frame_device(path, size, selected, restart, dci_fd=writes.fileno()),
+            target_slots=slots,
         ) as sensor,
     ):
         sensor.start(RangingConfig(grid_size=grid_size, outputs=outputs))
-        _assert_output_writes(log.read_bytes(), grid_size**2, outputs, size)
+        _assert_output_writes(log.read_bytes(), grid_size**2, outputs, size, slots)
         frame = sensor.try_read()
         assert frame is not None
-        _assert_frame(frame, grid_size, outputs)
+        _assert_frame(frame, grid_size, outputs, slots)
         sensor.stop()
         writes.seek(0)
         writes.truncate()
         sensor.start()
-        _assert_output_writes(log.read_bytes(), 16, Output.DEFAULT, 128)
-        _assert_frame(sensor.read(timeout=0), 4)
+        _assert_output_writes(log.read_bytes(), 16, Output.DEFAULT, len(default), slots)
+        _assert_frame(sensor.read(timeout=0), 4, slots=slots)
+
+
+def test_open_sessions_keep_independent_target_slots(
+    open_sensor: Callable[..., VL53L8CX], tmp_path: Path
+) -> None:
+    def open_with_slots(slots: int) -> VL53L8CX:
+        frame = _wire_frame(16, 1, slots=slots)
+        device = _frame_device(tmp_path / f"frames-{slots}", len(frame), frame)
+        return open_sensor(device, target_slots=slots)
+
+    with open_with_slots(1) as single, open_with_slots(4) as multi:
+        single.start()
+        multi.start()
+        _assert_frame(single.read(timeout=0), 4)
+        _assert_frame(multi.read(timeout=0), 4, slots=4)
 
 
 def test_firmware_size_mismatch_allows_restart(
@@ -440,7 +515,7 @@ def test_native_rejects_truncated_enum_values(
     config = SimpleNamespace(**asdict(RangingConfig()))
     setattr(config, field, value)
     with (
-        closing(native.open("not-ready", "i2c", 0x29)) as session,
+        closing(native.open("not-ready", "i2c", 0x29, 1)) as session,
         pytest.raises(ValueError, match=field.replace("_", " ")),
     ):
         session.start(config)
@@ -455,7 +530,9 @@ def test_native_rejects_invalid_output_mask(
     config.outputs = value
     with (
         path.open("w") as calls,
-        closing(native.open(f"config-log:{calls.fileno()}:0", "i2c", 0x29)) as session,
+        closing(
+            native.open(f"config-log:{calls.fileno()}:0", "i2c", 0x29, 1)
+        ) as session,
         pytest.raises(ValueError, match="output"),
     ):
         session.start(config)
@@ -583,17 +660,39 @@ def test_rejects_damaged_frame_and_reads_next(
     )
 
 
-def test_rejects_aligned_distance_length_mismatch(
-    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
+@pytest.mark.parametrize(("slots", "other"), [(1, 4), (4, 1)])
+def test_rejects_wrong_target_count_block_id(
+    open_sensor: Callable[..., VL53L8CX], tmp_path: Path, slots: int, other: int
 ) -> None:
-    damaged = bytearray(_wire_frame(16, stream=1))
+    # Both layouts report one count per zone, but the block IDs differ.
+    _assert_recovers_from_damaged_frame(
+        open_sensor,
+        tmp_path,
+        _wire_frame(16, 1, Output.TARGET_COUNT, other),
+        _wire_frame(16, 2, Output.TARGET_COUNT, slots),
+        outputs=Output.TARGET_COUNT,
+        slots=slots,
+    )
+
+
+@pytest.mark.parametrize(("slots", "index"), [(1, 0xDF44), (4, 0x6690)])
+def test_rejects_aligned_distance_length_mismatch(
+    open_sensor: Callable[..., VL53L8CX], tmp_path: Path, slots: int, index: int
+) -> None:
+    damaged = bytearray(_wire_frame(16, stream=1, slots=slots))
     distance_header = 64
-    distance_payload_end = distance_header + 4 + 16 * 2
-    damaged[distance_header : distance_header + 4] = _block_header(0xDF44, 14, 2)
+    distance_payload_end = distance_header + 4 + 16 * slots * 2
+    damaged[distance_header : distance_header + 4] = _block_header(
+        index, 16 * slots - 2, 2
+    )
     # Use the remaining word for an unknown empty block so all boundaries align.
     damaged[distance_payload_end - 4 : distance_payload_end] = _block_header(0x1234, 0)
     _assert_recovers_from_damaged_frame(
-        open_sensor, tmp_path, bytes(damaged), _wire_frame(16, stream=2)
+        open_sensor,
+        tmp_path,
+        bytes(damaged),
+        _wire_frame(16, stream=2, slots=slots),
+        slots=slots,
     )
 
 
@@ -622,20 +721,21 @@ def test_rejects_unrequested_block_of_same_size(
 
 
 def _assert_recovers_from_damaged_frame(
-    open_sensor: Callable[[str], VL53L8CX],
+    open_sensor: Callable[..., VL53L8CX],
     tmp_path: Path,
     damaged: bytes,
     good: bytes,
     outputs: Output = Output.DEFAULT,
+    slots: int = 1,
 ) -> None:
     path = tmp_path / "frames"
     path.write_bytes(damaged + good)
-    with open_sensor(f"decode-frames:{len(good)}:{path}") as sensor:
+    with open_sensor(f"decode-frames:{len(good)}:{path}", target_slots=slots) as sensor:
         sensor.start(RangingConfig(outputs=outputs))
         with pytest.raises(OSError) as failure:
             sensor.try_read()
         assert failure.value.errno == errno.EPROTO
-        _assert_frame(sensor.read(timeout=0), 4, outputs)
+        _assert_frame(sensor.read(timeout=0), 4, outputs, slots)
 
 
 def test_short_frame_transfer_recovers_at_rollover(

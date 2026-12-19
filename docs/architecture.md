@@ -20,10 +20,19 @@ addresses and combined `I2C_RDWR` transactions for register reads.
 `SPI_IOC_MESSAGE` transfer per chunk to keep chip select asserted across
 the register command and payload.
 
+An 8x8 frame with four target slots per zone and `Output.ALL` transfers
+3,220 bytes. Each byte takes nine I2C clock cycles including the
+acknowledgment. At 15 Hz, the frame data alone requires 434,700 clock
+cycles per second, excluding addressing and register commands.
+
 ## Device sessions
 
 Both `probe()` and `open()` check the sensor ID. A probe closes the descriptor.
 An open session keeps it for firmware initialization and ranging.
+
+The ULD configures [target slots per zone](ranging.md#multiple-targets-per-zone)
+during initialization. The firmware uses separate block IDs for single-target
+and multi-target results. The slot count persists across `stop()` and `start()`.
 
 The extension copies `RangingConfig` into a C struct before releasing the GIL.
 The session validates values before narrowing them to ULD argument widths.

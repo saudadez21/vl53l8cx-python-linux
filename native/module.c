@@ -141,11 +141,19 @@ static PyObject *native_open(PyObject *module, PyObject *args)
     PyObject *device_arg;
     PyObject *bus_arg;
     PyObject *option_arg;
+    PyObject *slots_arg;
     PyObject *interrupt_arg = Py_None;
     PyObject *sync_arg = Py_None;
     PyObject *lp_arg = Py_None;
-    if (!PyArg_ParseTuple(args, "OUO|OOO:open", &device_arg, &bus_arg, &option_arg,
-                          &interrupt_arg, &sync_arg, &lp_arg)) {
+    if (!PyArg_ParseTuple(args, "OUOO|OOO:open", &device_arg, &bus_arg, &option_arg,
+                          &slots_arg, &interrupt_arg, &sync_arg, &lp_arg)) {
+        return NULL;
+    }
+    uint32_t target_slots;
+    if (PyBool_Check(slots_arg)) {
+        return PyErr_Format(PyExc_TypeError, "target_slots must be an integer");
+    }
+    if (!vl53l8cx_parse_uint32(slots_arg, &target_slots)) {
         return NULL;
     }
 
@@ -167,7 +175,7 @@ static PyObject *native_open(PyObject *module, PyObject *args)
         const vl53l8cx_pins *options =
             interrupt_chip || sync_chip || lp_chip ? &pins : NULL;
         result = vl53l8cx_native_open((PyTypeObject *)state->sensor_type, filename,
-                                      &endpoint, options);
+                                      &endpoint, options, target_slots);
     }
     Py_XDECREF(interrupt_chip);
     Py_XDECREF(sync_chip);
