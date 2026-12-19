@@ -1,6 +1,7 @@
-"""Read one VL53L8CX distance frame on a Linux SPI device."""
+"""Print the second VL53L8CX distance frame over SPI."""
 
 import argparse
+import math
 
 from vl53l8cx import SPI, VL53L8CX, RangingConfig, RangingMode
 
@@ -19,12 +20,22 @@ def main() -> None:
         "--integration-time-ms", type=int, help="Integration time in autonomous mode"
     )
     parser.add_argument(
+        "--timeout",
+        type=float,
+        default=5.0,
+        metavar="SECONDS",
+        help="Timeout per frame in seconds (default: %(default)s)",
+    )
+    parser.add_argument(
         "--speed-hz",
         type=int,
         default=SPI().speed_hz,
         help="SPI clock in Hz (default: %(default)s)",
     )
     args = parser.parse_args()
+    if not math.isfinite(args.timeout) or args.timeout < 0:
+        parser.error("--timeout must be finite and nonnegative")
+
     config = RangingConfig(
         grid_size=args.grid_size,
         frequency_hz=args.frequency_hz,
@@ -35,12 +46,17 @@ def main() -> None:
     try:
         with VL53L8CX.open(args.device, bus=SPI(speed_hz=args.speed_hz)) as sensor:
             sensor.start(config)
-            frame = sensor.read()
+            sensor.read(timeout=args.timeout)  # Skip the first frame.
+            frame = sensor.read(timeout=args.timeout)
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
 
-    zones = zip(frame.distance_mm, frame.target_status, frame.target_count, strict=True)
-    for zone, (distance, status, count) in enumerate(zones):
+    assert frame.distance_mm is not None
+    assert frame.target_status is not None
+    assert frame.target_count is not None
+    for zone, count in enumerate(frame.target_count):
+        distance = frame.distance_mm[zone][0]
+        status = frame.target_status[zone][0]
         print(f"zone {zone:2}: {distance:4} mm  status={status:3}  targets={count}")
 
 

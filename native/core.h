@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "gpio.h"
+#include "vl53l8cx_api.h"
 
 typedef struct vl53l8cx_sensor vl53l8cx_sensor;
 
@@ -35,6 +36,7 @@ typedef struct {
     uint32_t integration_time_ms;
     uint32_t target_order;
     uint32_t sharpener_percent;
+    uint32_t outputs;
     bool external_sync;
     bool has_integration_time;
     bool has_sharpener;
@@ -58,13 +60,10 @@ typedef struct {
     uint8_t uld_status;
 } vl53l8cx_result;
 
-enum { VL53L8CX_MAX_ZONES = 64 };
-
 typedef struct {
     uint8_t resolution;
-    int16_t distance_mm[VL53L8CX_MAX_ZONES];
-    uint8_t target_status[VL53L8CX_MAX_ZONES];
-    uint8_t target_count[VL53L8CX_MAX_ZONES];
+    uint32_t outputs;
+    VL53L8CX_ResultsData data;
 } vl53l8cx_frame;
 
 /* A blocking reader invokes this callback with no sensor lock held. */

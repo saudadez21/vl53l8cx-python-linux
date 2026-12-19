@@ -1,8 +1,7 @@
 """Synchronous ranging interface for the VL53L8CX."""
 
 from dataclasses import dataclass
-from enum import IntEnum
-from math import isqrt
+from enum import STRICT, IntEnum, IntFlag
 from os import PathLike
 from types import TracebackType
 from typing import ClassVar, Literal, Self
@@ -55,6 +54,22 @@ class TargetOrder(IntEnum):
     CLOSEST = _native.VL53L8CX_TARGET_ORDER_CLOSEST
 
 
+class Output(IntFlag, boundary=STRICT):
+    """Standard frame fields. Combine flags with the bitwise OR operator."""
+
+    DISTANCE = _native.VL53L8CX_OUTPUT_DISTANCE
+    TARGET_STATUS = _native.VL53L8CX_OUTPUT_TARGET_STATUS
+    TARGET_COUNT = _native.VL53L8CX_OUTPUT_TARGET_COUNT
+    AMBIENT_PER_SPAD = _native.VL53L8CX_OUTPUT_AMBIENT_PER_SPAD
+    SPADS_ENABLED = _native.VL53L8CX_OUTPUT_SPADS_ENABLED
+    SIGNAL_PER_SPAD = _native.VL53L8CX_OUTPUT_SIGNAL_PER_SPAD
+    RANGE_SIGMA = _native.VL53L8CX_OUTPUT_RANGE_SIGMA
+    REFLECTANCE = _native.VL53L8CX_OUTPUT_REFLECTANCE
+
+    DEFAULT = DISTANCE | TARGET_STATUS | TARGET_COUNT
+    ALL = _native.VL53L8CX_OUTPUT_ALL
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class RangingConfig:
     """Settings applied at the start of each ranging session.
@@ -70,9 +85,12 @@ class RangingConfig:
         target_order: Strongest or closest target first in each zone.
         sharpener_percent: Glare suppression from 0 through 99 percent.
             None uses the firmware default.
+        outputs: Fields to read from the sensor. Defaults to distance, target
+            status, and target count.
 
     Raises:
-        TypeError: The mode or target order has the wrong enum type.
+        TypeError: The mode, target order, or outputs have the wrong enum type.
+        ValueError: No output fields were selected.
     """
 
     grid_size: int = 4
@@ -82,34 +100,51 @@ class RangingConfig:
     external_sync: bool = False
     target_order: TargetOrder = TargetOrder.STRONGEST
     sharpener_percent: int | None = None
+    outputs: Output = Output.DEFAULT
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, RangingMode):
             raise TypeError("mode must be a RangingMode")
         if not isinstance(self.target_order, TargetOrder):
             raise TypeError("target_order must be a TargetOrder")
+        if not isinstance(self.outputs, Output):
+            raise TypeError("outputs must be an Output")
+        if not self.outputs:
+            raise ValueError("outputs must select at least one field")
 
 
 _DEFAULT_RANGING_CONFIG = RangingConfig()
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, kw_only=True)
 class RangingFrame:
-    """One frame in ST zone order, with one result slot per zone."""
+    """One frame in ST zone order. Unselected fields are None.
+
+    Attributes:
+        grid_size: Number of zones per side.
+        target_slots: Result slots per zone, currently one.
+        silicon_temperature_c: Sensor temperature in degrees Celsius.
+        distance_mm: Distance in millimeters by zone and slot.
+        target_status: ST status code by zone and slot.
+        target_count: Number of detected targets by zone.
+        ambient_per_spad_kcps: Ambient rate in kcps per SPAD by zone.
+        spads_enabled: Enabled SPAD count reported by the ULD by zone.
+        signal_per_spad_kcps: Signal rate in kcps per SPAD by zone and slot.
+        range_sigma_mm: Distance standard deviation in mm by zone and slot.
+        reflectance_percent: Estimated reflectance by zone and slot.
+    """
 
     grid_size: int
-    distance_mm: tuple[int, ...]
-    target_status: tuple[int, ...]
-    target_count: tuple[int, ...]
-
-
-def _ranging_frame(
-    data: tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]],
-) -> RangingFrame:
-    distance_mm, target_status, target_count = data
-    return RangingFrame(
-        isqrt(len(distance_mm)), distance_mm, target_status, target_count
-    )
+    target_slots: int
+    silicon_temperature_c: int
+    distance_mm: tuple[tuple[int, ...], ...] | None = None
+    target_status: tuple[tuple[int, ...], ...] | None = None
+    target_count: tuple[int, ...] | None = None
+    ambient_per_spad_kcps: tuple[int, ...] | None = None
+    spads_enabled: tuple[int, ...] | None = None
+    signal_per_spad_kcps: tuple[tuple[int, ...], ...] | None = None
+    range_sigma_mm: tuple[tuple[int, ...], ...] | None = None
+    reflectance_percent: tuple[tuple[int, ...], ...] | None = None
 
 
 def _pin_arg(
@@ -261,14 +296,14 @@ class VL53L8CX:
                 ranging session changed while waiting.
             OSError: A device error occurred during polling or frame transfer.
         """
-        return _ranging_frame(self._session.read(timeout))
+        return RangingFrame(**self._session.read(timeout))
 
     def try_read(self) -> RangingFrame | None:
         """Make one attempt and return None if a frame is not ready."""
         data = self._session.try_read()
         if data is None:
             return None
-        return _ranging_frame(data)
+        return RangingFrame(**data)
 
     def stop(self) -> None:
         """Stop ranging while keeping the sensor open."""

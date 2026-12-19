@@ -11,6 +11,7 @@ from vl53l8cx import (
     SPI,
     VL53L8CX,
     GPIOLine,
+    Output,
     Pins,
     RangingConfig,
     RangingMode,
@@ -80,6 +81,7 @@ def test_optional_pins_and_controls_reach_native_session(
             external_sync=True,
             target_order=TargetOrder.CLOSEST,
             sharpener_percent=30,
+            outputs=Output.DEFAULT | Output.REFLECTANCE,
         )
         sensor.start(config)
         backend.open.return_value.start.assert_called_once_with(config)
@@ -123,6 +125,35 @@ def test_ranging_enums_match_uld_values() -> None:
     assert RangingMode(3) is RangingMode.AUTONOMOUS
     assert TargetOrder(1) is TargetOrder.CLOSEST
     assert TargetOrder(2) is TargetOrder.STRONGEST
+
+
+def test_output_groups() -> None:
+    assert RangingConfig().outputs == Output.DEFAULT
+    assert (
+        Output.DEFAULT == Output.DISTANCE | Output.TARGET_STATUS | Output.TARGET_COUNT
+    )
+    assert Output.ALL == (
+        Output.DEFAULT
+        | Output.AMBIENT_PER_SPAD
+        | Output.SPADS_ENABLED
+        | Output.SIGNAL_PER_SPAD
+        | Output.RANGE_SIGMA
+        | Output.REFLECTANCE
+    )
+    assert Output.ALL & ~Output.DEFAULT == Output.ALL ^ Output.DEFAULT
+
+
+@pytest.mark.parametrize("outputs", [True, int(Output.DEFAULT), "distance", None])
+def test_requires_output_flags(outputs) -> None:
+    with pytest.raises(TypeError, match="outputs must be an Output"):
+        RangingConfig(outputs=outputs)
+
+
+def test_empty_and_unknown_output_flags() -> None:
+    with pytest.raises(ValueError, match="outputs"):
+        RangingConfig(outputs=Output(0))
+    with pytest.raises(ValueError):
+        Output(1 << 31)
 
 
 @pytest.mark.parametrize("mode", [TargetOrder.CLOSEST, 1, True, "continuous"])

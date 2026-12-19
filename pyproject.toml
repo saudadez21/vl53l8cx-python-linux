@@ -38,6 +38,7 @@ sources = [
     "native/core.c",
     "native/gpio.c",
     "native/module.c",
+    "native/outputs.c",
     "native/platform.c",
     "native/i2c.c",
     "native/spi.c",
@@ -48,6 +49,7 @@ include-dirs = ["native", "vendor/STSW-IMG040/inc"]
 depends = [
     "native/core.h",
     "native/gpio.h",
+    "native/outputs.h",
     "native/platform.h",
     "native/sensor.h",
     "vendor/STSW-IMG040/inc/vl53l8cx_api.h",

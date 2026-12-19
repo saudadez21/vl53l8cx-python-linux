@@ -13,7 +13,8 @@ after closing and reopening the device.
 
 ## Polling throughput
 
-Each run lasted 120 seconds after five warm-up frames. The test counted
+Each run used the default distance, target status, and target count
+outputs and lasted 120 seconds after five warm-up frames. The test counted
 read errors and continued polling. The delivered rate counts only frames
 received by Python.
 
@@ -38,6 +39,12 @@ received by Python.
 
 Every SPI run in the table had at least one read error. The cause is
 still unknown.
+
+## Reopening the SPI device
+
+The test opened the SPI device 20 times and read 120 frames in total
+without a timeout. It covered both grid sizes at 5 Hz using polling
+and INT with SYNC.
 
 ## I2C address tests
 
@@ -88,6 +95,3 @@ VL53L8CX_INT_CHIP=/dev/gpiochip0 VL53L8CX_INT_OFFSET=33 \
 VL53L8CX_SYNC_CHIP=/dev/gpiochip0 VL53L8CX_SYNC_OFFSET=37 \
 python -m pytest -m hardware tests/hardware/test_hardware.py
 ```
-
-A separate 5 Hz run completed 20 opens and 120 frame reads without timeouts
-across both grid sizes, using polling and INT with SYNC.

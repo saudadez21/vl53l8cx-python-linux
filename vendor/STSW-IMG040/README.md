@@ -29,16 +29,19 @@ git apply --whitespace=nowarn /path/to/linux-uld.patch
 - Stop reports `VL53L8CX_STATUS_TIMEOUT_ERROR` after exhausting the polling
   limit and `VL53L8CX_MCU_ERROR` for an unexpected MCU acknowledgement.
 - In externally triggered mode, the platform pulses SYNC after the MCU stop request.
+- The [output table](../../native/outputs.c) supplies the block list, enable
+  bits, and frame length for each ranging session. Target status also enables
+  target count so empty zones report status `255`.
 - The decoder checks the frame ID, block boundaries, and the presence, type,
-  and length of distance, status, and count blocks for the active zone count.
-  Malformed frames report `VL53L8CX_STATUS_CORRUPTED_FRAME`.
+  and length of selected fields. Missing or duplicate fields and malformed
+  blocks report `VL53L8CX_STATUS_CORRUPTED_FRAME`.
 - Ranging configuration stops on failed reads or writes to protect other fields.
 - A failed frame transfer preserves the count from the readiness check.
   The decoder records the full frame's count after validation.
 
 | Patched file         | SHA-256                                                            |
 | -------------------- | ------------------------------------------------------------------ |
-| `src/vl53l8cx_api.c` | `bf836dc093c06bf142619e15fda3a70d764b411c844ec4c618e13c181c972720` |
+| `src/vl53l8cx_api.c` | `bf16c7cdcb58121f37ad739c233351c3536df5d879cf91041b6b7b21395aad7c` |
 
 Redistribution terms are in the [ST license](LICENSE-SLA0103.txt) and the
 [upstream component notice](LICENSE.txt).

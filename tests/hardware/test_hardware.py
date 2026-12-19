@@ -8,7 +8,16 @@ from types import FrameType
 
 import pytest
 
-from vl53l8cx import I2C, SPI, VL53L8CX, GPIOLine, Pins, RangingConfig, RangingMode
+from vl53l8cx import (
+    I2C,
+    SPI,
+    VL53L8CX,
+    GPIOLine,
+    Output,
+    Pins,
+    RangingConfig,
+    RangingMode,
+)
 
 pytestmark = pytest.mark.hardware
 
@@ -71,9 +80,17 @@ def test_switch_grid_and_reopen(connection: tuple[str, I2C | SPI]) -> None:
             for _ in range(3):
                 frame = sensor.read(timeout=2.0)
                 assert frame.grid_size == grid_size
+                assert frame.target_slots == 1
+                assert isinstance(frame.silicon_temperature_c, int)
+                assert frame.distance_mm is not None
+                assert frame.target_status is not None
+                assert frame.target_count is not None
                 assert len(frame.distance_mm) == grid_size**2
                 assert len(frame.target_status) == grid_size**2
                 assert len(frame.target_count) == grid_size**2
+                assert all(len(slots) == 1 for slots in frame.distance_mm)
+                assert all(len(slots) == 1 for slots in frame.target_status)
+                assert frame.signal_per_spad_kcps is None
             if grid_size == 4:
                 sensor.stop()
 
@@ -86,6 +103,45 @@ def test_switch_grid_and_reopen(connection: tuple[str, I2C | SPI]) -> None:
 
     assert reopened.closed
     assert set(os.listdir("/proc/self/fd")) == before
+
+
+def test_select_outputs_and_restore_defaults(connection: tuple[str, I2C | SPI]) -> None:
+    device, bus = connection
+    with VL53L8CX.open(device, bus=bus) as sensor:
+        for grid_size in (4, 8):
+            sensor.start(RangingConfig(grid_size=grid_size, outputs=Output.ALL))
+            frame = sensor.read(timeout=2.0)
+            for values in (
+                frame.target_count,
+                frame.ambient_per_spad_kcps,
+                frame.spads_enabled,
+            ):
+                assert values is not None and len(values) == grid_size**2
+            for targets in (
+                frame.distance_mm,
+                frame.target_status,
+                frame.signal_per_spad_kcps,
+                frame.range_sigma_mm,
+                frame.reflectance_percent,
+            ):
+                assert targets is not None and len(targets) == grid_size**2
+                assert all(len(slots) == 1 for slots in targets)
+            sensor.stop()
+
+            sensor.start(
+                RangingConfig(grid_size=grid_size, outputs=Output.TARGET_STATUS)
+            )
+            frame = sensor.read(timeout=2.0)
+            assert frame.grid_size == grid_size
+            assert frame.target_status is not None
+            assert frame.target_count is None and frame.distance_mm is None
+            sensor.stop()
+
+        sensor.start()
+        frame = sensor.read(timeout=2.0)
+        assert frame.grid_size == 4 and frame.distance_mm is not None
+        assert frame.target_count is not None and frame.target_status is not None
+        assert frame.ambient_per_spad_kcps is None
 
 
 def test_interrupt_line_emits_falling_edge(
