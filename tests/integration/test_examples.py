@@ -5,6 +5,7 @@ from unittest.mock import Mock, call
 
 import pytest
 
+from vl53l8cx import I2C, SPI, Output, RangingConfig
 from vl53l8cx import sensor as sensor_module
 
 
@@ -21,6 +22,140 @@ def run_example(name: str, *args: str) -> None:
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(sys, "argv", [str(script), "/dev/mock", *args])
         runpy.run_path(str(script), run_name="__main__")
+
+
+def frame_data(grid_size: int, first_distance: int = 100) -> dict[str, object]:
+    zones = grid_size**2
+    return {
+        "grid_size": grid_size,
+        "target_slots": 1,
+        "silicon_temperature_c": 24,
+        "distance_mm": tuple((first_distance + zone,) for zone in range(zones)),
+        "target_status": ((5,),) * zones,
+        "target_count": (1,) * zones,
+    }
+
+
+@pytest.mark.parametrize("name", ["range_i2c.py", "range_spi.py"])
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [((), 5.0), (("--timeout", "2.75"), 2.75), (("--timeout", "0"), 0.0)],
+)
+def test_frame_timeout(
+    backend: Mock,
+    capsys: pytest.CaptureFixture[str],
+    name: str,
+    args: tuple[str, ...],
+    expected: float,
+) -> None:
+    session = backend.open.return_value
+    session.read.side_effect = [frame_data(8, 200), frame_data(8)]
+    run_example(name, "--grid-size", "8", "--integration-time-ms", "500", *args)
+    session.start.assert_called_once()
+    assert session.read.call_args_list == [call(expected), call(expected)]
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 64
+    assert lines[63] == "zone 63:  163 mm  status=  5  targets=1"
+
+
+@pytest.mark.parametrize("name", ["range_i2c.py", "range_spi.py"])
+@pytest.mark.parametrize("timeout", ["-1", "nan", "inf"])
+def test_reject_invalid_timeout_before_open(
+    backend: Mock, name: str, timeout: str
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        run_example(name, "--timeout", timeout)
+    assert error.value.code == 2
+    backend.open.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("bus", "args", "option"),
+    [
+        ("i2c", (), I2C().address),
+        ("i2c", ("--address", "0x2a"), 0x2A),
+        ("spi", (), SPI().speed_hz),
+        ("spi", ("--speed-hz", "1000000"), 1_000_000),
+    ],
+)
+def test_selected_outputs(
+    backend: Mock,
+    capsys: pytest.CaptureFixture[str],
+    bus: str,
+    args: tuple[str, ...],
+    option: int,
+) -> None:
+    session = backend.open.return_value
+    extra_outputs = {
+        "signal_per_spad_kcps": ((42,),) * 64,
+        "range_sigma_mm": ((7,),) * 64,
+    }
+    session.read.side_effect = [
+        {**frame_data(8, 200), **extra_outputs},
+        {**frame_data(8), **extra_outputs},
+    ]
+    run_example("range_outputs.py", "--bus", bus, "--grid-size", "8", *args)
+    backend.open.assert_called_once_with("/dev/mock", bus, option)
+    session.start.assert_called_once_with(
+        RangingConfig(
+            grid_size=8,
+            outputs=Output.DEFAULT | Output.SIGNAL_PER_SPAD | Output.RANGE_SIGMA,
+        )
+    )
+    lines = capsys.readouterr().out.splitlines()
+    assert len(lines) == 65
+    assert lines[0] == "Silicon temperature: 24 C"
+    assert lines[-1] == (
+        "zone 63:  163 mm  status=  5  targets=1  signal=42 kcps/SPAD  sigma=7 mm"
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "args", "prefix"),
+    [
+        ("range_interrupt.py", ("--bus", "spi"), []),
+        ("range_sync.py", ("--bus", "spi"), []),
+        ("control_lp.py", (), ["LP driven low", "LP driven high"]),
+    ],
+)
+def test_gpio_distances(
+    backend: Mock,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    name: str,
+    args: tuple[str, ...],
+    prefix: list[str],
+) -> None:
+    session = backend.open.return_value
+    monkeypatch.setattr("time.sleep", session.sleep)
+    session.read.side_effect = [
+        frame_data(4),
+        {
+            **frame_data(4, 250),
+            "target_status": ((255,), (5,), (6,)) + ((5,),) * 13,
+            "target_count": (0,) + (1,) * 15,
+        },
+    ]
+    run_example(name, *args, "--gpio-chip", "/dev/gpiochip0", "--gpio-offset", "33")
+    session.start.assert_called_once()
+    if name == "range_sync.py":
+        config = RangingConfig(external_sync=True)
+        assert session.mock_calls == [
+            call.start(config),
+            call.trigger(),
+            call.read(1.0),
+            call.sleep(1 / config.frequency_hz),
+            call.trigger(),
+            call.read(1.0),
+            call.close(),
+        ]
+    assert capsys.readouterr().out.splitlines() == [
+        *prefix,
+        "Zone 0: status 255",
+        "Zone 1: 251 mm",
+        "Zone 2: status 6",
+        *(f"Zone {zone}: {250 + zone} mm" for zone in range(3, 16)),
+    ]
 
 
 def test_change_address_without_gpio(backend: Mock) -> None:
@@ -57,10 +192,15 @@ def test_reject_invalid_test_address_before_open(backend: Mock, address: str) ->
 
 def test_control_lp_without_address_change(backend: Mock) -> None:
     session = backend.open.return_value
-    session.read.return_value = ((100,) * 16, (5,) * 16, (1,) * 16)
+    session.read.side_effect = [frame_data(4), frame_data(4, 250)]
     run_example(
         "control_lp.py", "--gpio-chip", "/dev/gpiochip0", "--gpio-offset", "312"
     )
-    assert session.set_lp.call_args_list == [call(False), call(True)]
-    session.set_i2c_address.assert_not_called()
-    session.read.assert_called_once()
+    assert session.mock_calls == [
+        call.set_lp(False),
+        call.set_lp(True),
+        call.start(RangingConfig()),
+        call.read(1.0),
+        call.read(1.0),
+        call.close(),
+    ]

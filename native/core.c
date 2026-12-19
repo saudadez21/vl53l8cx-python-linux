@@ -6,16 +6,10 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
-#include "vl53l8cx_api.h"
-
-_Static_assert(VL53L8CX_MAX_ZONES == VL53L8CX_RESOLUTION_8X8,
-               "The frame must hold every zone reported by the ULD");
-_Static_assert(VL53L8CX_NB_TARGET_PER_ZONE == 1,
-               "The frame contains one result slot per zone");
+#include "outputs.h"
 
 typedef enum {
     SENSOR_CLOSED,
@@ -281,6 +275,9 @@ static vl53l8cx_result validate_ranging_config(const vl53l8cx_ranging_config *se
     if (settings->has_sharpener && settings->sharpener_percent > 99) {
         return invalid_argument("sharpener_percent must be between 0 and 99");
     }
+    if (settings->outputs == 0 || (settings->outputs & ~VL53L8CX_OUTPUT_ALL) != 0) {
+        return invalid_argument("outputs must select one or more standard fields");
+    }
     return (vl53l8cx_result){0};
 }
 
@@ -375,6 +372,7 @@ static vl53l8cx_result start_locked(vl53l8cx_sensor *sensor,
 
     /* A failed ULD start may have already started the hardware. */
     ++sensor->generation;
+    sensor->config.platform.outputs = settings->outputs;
     sensor->config.platform.external_sync = settings->external_sync;
     sensor->state = SENSOR_NEEDS_STOP;
     uint8_t status = vl53l8cx_start_ranging(&sensor->config);
@@ -511,8 +509,7 @@ static vl53l8cx_result read_locked(vl53l8cx_sensor *sensor, vl53l8cx_frame *fram
         return (vl53l8cx_result){.code = VL53L8CX_NOT_READY};
     }
 
-    VL53L8CX_ResultsData data = {0};
-    status = vl53l8cx_get_ranging_data(&sensor->config, &data);
+    status = vl53l8cx_get_ranging_data(&sensor->config, &frame->data);
     result = uld_result(&sensor->config, "read ranging data", status);
     if (result.code != VL53L8CX_OK) {
         if (result.error == 0 && status == VL53L8CX_STATUS_CORRUPTED_FRAME) {
@@ -522,12 +519,7 @@ static vl53l8cx_result read_locked(vl53l8cx_sensor *sensor, vl53l8cx_frame *fram
     }
 
     frame->resolution = sensor->config.platform.ranging_resolution;
-    size_t zones = frame->resolution;
-    memcpy(frame->distance_mm, data.distance_mm, zones * sizeof(data.distance_mm[0]));
-    memcpy(frame->target_status, data.target_status,
-           zones * sizeof(data.target_status[0]));
-    memcpy(frame->target_count, data.nb_target_detected,
-           zones * sizeof(data.nb_target_detected[0]));
+    frame->outputs = sensor->config.platform.outputs;
     return result;
 }
 

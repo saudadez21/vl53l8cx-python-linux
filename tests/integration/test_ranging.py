@@ -11,7 +11,7 @@ from gc import collect
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from select import select
-from struct import pack
+from struct import calcsize, pack, unpack
 from threading import Thread
 from time import monotonic
 from types import ModuleType, SimpleNamespace
@@ -24,6 +24,7 @@ from vl53l8cx import (
     SPI,
     VL53L8CX,
     GPIOLine,
+    Output,
     Pins,
     RangingConfig,
     RangingFrame,
@@ -57,7 +58,7 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
         "vl53l8cx_start_ranging",
         "nanosleep",
     ]
-    # Keep the real session, stop implementation, and frame parser.
+    # Frame streams exercise the real ULD start and size negotiation.
     subprocess.run(
         [
             *compiler,
@@ -77,6 +78,7 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
             "native/module.c",
             "native/sensor.c",
             "native/core.c",
+            "native/outputs.c",
             "native/gpio.c",
             "native/platform.c",
             "native/i2c.c",
@@ -126,37 +128,181 @@ def _expected_frame(zones: int) -> tuple[tuple[int, ...], ...]:
     )
 
 
-def _wire_frame(zones: int, stream: int) -> bytes:
+# Firmware order after the three mandatory blocks.
+_OUTPUT_BLOCKS = (
+    (Output.AMBIENT_PER_SPAD, 0x54D0, "I"),
+    (Output.SPADS_ENABLED, 0x55D0, "I"),
+    (Output.TARGET_COUNT, 0xDB84, "B"),
+    (Output.SIGNAL_PER_SPAD, 0xDBC4, "I"),
+    (Output.RANGE_SIGMA, 0xDEC4, "H"),
+    (Output.DISTANCE, 0xDF44, "h"),
+    (Output.REFLECTANCE, 0xE044, "B"),
+    (Output.TARGET_STATUS, 0xE084, "B"),
+)
+
+
+def _wire_outputs(outputs: Output) -> Output:
+    if outputs & Output.TARGET_STATUS:
+        return outputs | Output.TARGET_COUNT
+    return outputs
+
+
+def _wire_frame(zones: int, stream: int, outputs: Output = Output.DEFAULT) -> bytes:
     distances, statuses, counts = _expected_frame(zones)
     frame_id = b"\0\0\x41\x23"
-    return b"".join(
-        (
-            bytes((stream, 0x05, 0x05, 0x10)) + bytes(4) + frame_id + bytes(4),
-            _block_header(0, 0, 13),  # Start marker
-            _block_header(0x54B4, 12) + bytes(12),  # Metadata
-            _block_header(0x54C0, 4) + bytes(4),  # Common data
-            _block_header(0xDB84, zones, 1) + _wire_payload(bytes(counts)),
-            _block_header(0xDF44, zones, 2)
-            + _wire_payload(
-                pack(f"<{zones}h", *(distance * 4 for distance in distances))
-            ),
-            _block_header(0xE084, zones, 1) + _wire_payload(bytes((6, *statuses[1:]))),
-            b"\0\0\x0f\xf0" + frame_id,  # Trailer
-        )
-    )
+    raw = {
+        Output.AMBIENT_PER_SPAD: [2048 * (i + 3) + 1 for i in range(zones)],
+        Output.SPADS_ENABLED: [0x80000000 + i for i in range(zones)],
+        Output.TARGET_COUNT: counts,
+        Output.SIGNAL_PER_SPAD: [2048 * (i + 50) + 1024 for i in range(zones)],
+        Output.RANGE_SIGMA: [128 * (i + 260) + 127 for i in range(zones)],
+        Output.DISTANCE: [d * 4 for d in distances],
+        Output.REFLECTANCE: [2 * i + 1 for i in range(zones)],
+        Output.TARGET_STATUS: (6, *statuses[1:]),  # No target in zone 0 overrides 6.
+    }
+    blocks = [
+        bytes((stream, 0x05, 0x05, 0x10)) + bytes(4) + frame_id + bytes(4),
+        _block_header(0, 0, 13),
+        _block_header(0x54B4, 12) + bytes(11) + pack("b", -7),
+        _block_header(0x54C0, 4) + bytes(4),
+    ]
+    for flag, index, kind in _OUTPUT_BLOCKS:
+        if _wire_outputs(outputs) & flag:
+            blocks.append(_block_header(index, zones, calcsize(kind)))
+            blocks.append(_wire_payload(pack(f"<{zones}{kind}", *raw[flag])))
+    return b"".join(blocks) + b"\0\0\x0f\xf0" + frame_id
 
 
-def _frame_device(path: Path, frame_size: int, *frames: bytes) -> str:
+def _frame_device(path: Path, frame_size: int, *frames: bytes, dci_fd: int = -1) -> str:
     path.write_bytes(pack(">H", frame_size) + b"".join(frames))
-    return f"frame-stream:{path}"
+    return f"frame-stream:{dci_fd}:{path}"
 
 
-def _assert_frame(frame: RangingFrame, grid_size: int) -> None:
-    distances, statuses, counts = _expected_frame(grid_size**2)
+def _assert_frame(
+    frame: RangingFrame, grid_size: int, outputs: Output = Output.DEFAULT
+) -> None:
+    zones = grid_size**2
+    distances, statuses, counts = _expected_frame(zones)
     assert frame.grid_size == grid_size
-    assert frame.distance_mm == distances
-    assert frame.target_status == statuses
-    assert frame.target_count == counts
+    assert frame.target_slots == 1
+    assert frame.silicon_temperature_c == -7
+    fields = (
+        (Output.DISTANCE, frame.distance_mm, tuple((d,) for d in distances)),
+        (Output.TARGET_STATUS, frame.target_status, tuple((s,) for s in statuses)),
+        (Output.TARGET_COUNT, frame.target_count, counts),
+        (
+            Output.AMBIENT_PER_SPAD,
+            frame.ambient_per_spad_kcps,
+            tuple(range(3, zones + 3)),
+        ),
+        (
+            Output.SPADS_ENABLED,
+            frame.spads_enabled,
+            tuple(0x80000000 + i for i in range(zones)),
+        ),
+        (
+            Output.SIGNAL_PER_SPAD,
+            frame.signal_per_spad_kcps,
+            tuple((50 + i,) for i in range(zones)),
+        ),
+        (
+            Output.RANGE_SIGMA,
+            frame.range_sigma_mm,
+            tuple((260 + i,) for i in range(zones)),
+        ),
+        (
+            Output.REFLECTANCE,
+            frame.reflectance_percent,
+            tuple((i,) for i in range(zones)),
+        ),
+    )
+    for flag, actual, expected in fields:
+        assert actual == (expected if outputs & flag else None), flag.name
+
+
+def _assert_output_writes(trace: bytes, zones: int, outputs: Output, size: int) -> None:
+    writes = {}
+    while trace:
+        index, length = unpack(">HH", trace[:4])
+        length >>= 4
+        writes[index] = trace[4 : 4 + length]
+        trace = trace[12 + length :]
+
+    headers = writes[0xD980]
+    assert len(headers) == 12 * 4
+    assert headers[:12] == pack(">III", 0xD, 0x54B400C0, 0x54C00040)
+    mask = 0x07
+    for bit, (flag, index, kind) in enumerate(_OUTPUT_BLOCKS, start=3):
+        if _wire_outputs(outputs) & flag:
+            mask |= 1 << bit
+            assert headers[bit * 4 : bit * 4 + 4] == _block_header(
+                index, zones, calcsize(kind)
+            )
+    assert writes[0xD968] == pack(">II", size, 13)
+    assert writes[0xD970] == pack(">IIII", mask, 0, 0, 0xC0000000)
+
+
+@pytest.mark.parametrize("grid_size", [4, 8])
+@pytest.mark.parametrize(
+    ("outputs", "size4", "size8"),
+    [
+        (Output.DEFAULT, 128, 320),
+        (Output.ALL, 388, 1300),
+        (Output.AMBIENT_PER_SPAD, 120, 312),
+        (Output.SPADS_ENABLED, 120, 312),
+        (Output.TARGET_COUNT, 72, 120),
+        (Output.SIGNAL_PER_SPAD, 120, 312),
+        (Output.RANGE_SIGMA, 88, 184),
+        (Output.DISTANCE, 88, 184),
+        (Output.REFLECTANCE, 72, 120),
+        (Output.TARGET_STATUS, 92, 188),
+        (Output.DEFAULT | Output.SIGNAL_PER_SPAD | Output.RANGE_SIGMA, 232, 712),
+    ],
+)
+def test_output_selection_and_restart(
+    open_sensor: Callable[[str], VL53L8CX],
+    tmp_path: Path,
+    grid_size: int,
+    outputs: Output,
+    size4: int,
+    size8: int,
+) -> None:
+    path = tmp_path / "frames"
+    log = tmp_path / "dci"
+    size = size4 if grid_size == 4 else size8
+    selected = _wire_frame(grid_size**2, 1, outputs)
+    assert len(selected) == size
+    default = pack(">H", 128) + _wire_frame(16, 1)
+    with (
+        log.open("wb") as writes,
+        open_sensor(
+            _frame_device(path, size, selected, default, dci_fd=writes.fileno())
+        ) as sensor,
+    ):
+        sensor.start(RangingConfig(grid_size=grid_size, outputs=outputs))
+        _assert_output_writes(log.read_bytes(), grid_size**2, outputs, size)
+        frame = sensor.try_read()
+        assert frame is not None
+        _assert_frame(frame, grid_size, outputs)
+        sensor.stop()
+        writes.seek(0)
+        writes.truncate()
+        sensor.start()
+        _assert_output_writes(log.read_bytes(), 16, Output.DEFAULT, 128)
+        _assert_frame(sensor.read(timeout=0), 4)
+
+
+def test_firmware_size_mismatch_allows_restart(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
+) -> None:
+    # The first start requests only distance, but firmware reports the default size.
+    default = pack(">H", 128) + _wire_frame(16, 1)
+    device = _frame_device(tmp_path / "frames", 128, default)
+    with open_sensor(device) as sensor:
+        with pytest.raises(OSError, match="start ranging"):
+            sensor.start(RangingConfig(outputs=Output.DISTANCE))
+        sensor.start()
+        _assert_frame(sensor.read(timeout=0), 4)
 
 
 @pytest.mark.parametrize("grid_size", [4, 8])
@@ -300,6 +446,22 @@ def test_native_rejects_truncated_enum_values(
         session.start(config)
 
 
+@pytest.mark.parametrize("value", [0, 7, 1 << 11, (1 << 80) | int(Output.DEFAULT)])
+def test_native_rejects_invalid_output_mask(
+    native: ModuleType, tmp_path: Path, value: int
+) -> None:
+    path = tmp_path / "calls"
+    config = SimpleNamespace(**asdict(RangingConfig()))
+    config.outputs = value
+    with (
+        path.open("w") as calls,
+        closing(native.open(f"config-log:{calls.fileno()}:0", "i2c", 0x29)) as session,
+        pytest.raises(ValueError, match="output"),
+    ):
+        session.start(config)
+    assert path.read_text() == ""
+
+
 def test_applies_ranging_config_and_restores_defaults(
     open_sensor: Callable[..., VL53L8CX], tmp_path: Path
 ) -> None:
@@ -399,11 +561,14 @@ def test_closed_session_is_terminal(open_sensor: Callable[[str], VL53L8CX]) -> N
 @pytest.mark.parametrize(
     ("offset", "header"),
     [
+        pytest.param(16, _block_header(0x1234, 0), id="missing-start"),
+        pytest.param(20, _block_header(0x1234, 12), id="missing-metadata"),
         pytest.param(20, _block_header(0x54B4, 8), id="short-metadata"),
+        pytest.param(36, _block_header(0x1234, 4), id="missing-common"),
         pytest.param(36, _block_header(0x54C0, 256), id="large-block"),
         pytest.param(64, _block_header(0xDF44, 32, 1), id="wrong-type"),
         pytest.param(-28, _block_header(0xDB84, 16, 1), id="duplicate"),
-        pytest.param(-28, _block_header(0, 16, 1), id="missing"),
+        pytest.param(-28, _block_header(0x1234, 16, 1), id="missing"),
         pytest.param(-4, b"\0\0\x42\x23", id="footer-id"),
     ],
 )
@@ -444,17 +609,33 @@ def test_rejects_unknown_block_overlapping_footer(
     _assert_recovers_from_damaged_frame(open_sensor, tmp_path, damaged, good)
 
 
-def _assert_recovers_from_damaged_frame(
-    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path, damaged: bytes, good: bytes
+def test_rejects_unrequested_block_of_same_size(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
 ) -> None:
-    device = _frame_device(tmp_path / "frames", len(good), damaged, good)
+    _assert_recovers_from_damaged_frame(
+        open_sensor,
+        tmp_path,
+        _wire_frame(16, 1, Output.SPADS_ENABLED),
+        _wire_frame(16, 2, Output.SIGNAL_PER_SPAD),
+        outputs=Output.SIGNAL_PER_SPAD,
+    )
 
-    with open_sensor(device) as sensor:
-        sensor.start()
+
+def _assert_recovers_from_damaged_frame(
+    open_sensor: Callable[[str], VL53L8CX],
+    tmp_path: Path,
+    damaged: bytes,
+    good: bytes,
+    outputs: Output = Output.DEFAULT,
+) -> None:
+    path = tmp_path / "frames"
+    path.write_bytes(damaged + good)
+    with open_sensor(f"decode-frames:{len(good)}:{path}") as sensor:
+        sensor.start(RangingConfig(outputs=outputs))
         with pytest.raises(OSError) as failure:
             sensor.try_read()
         assert failure.value.errno == errno.EPROTO
-        _assert_frame(sensor.read(timeout=0), 4)
+        _assert_frame(sensor.read(timeout=0), 4, outputs)
 
 
 def test_short_frame_transfer_recovers_at_rollover(

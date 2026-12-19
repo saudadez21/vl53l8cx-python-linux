@@ -1,4 +1,4 @@
-"""Read one VL53L8CX frame with INT-assisted waiting."""
+"""Wait for VL53L8CX frames using INT and print the second frame."""
 
 import argparse
 
@@ -35,11 +35,19 @@ def main() -> None:
     try:
         with VL53L8CX.open(args.device, bus=bus, pins=pins) as sensor:
             sensor.start(RangingConfig(grid_size=args.grid_size))
+            sensor.read()  # Skip the first frame.
             frame = sensor.read()
     except (OSError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
 
-    print(frame.distance_mm)
+    assert frame.distance_mm is not None
+    assert frame.target_status is not None
+    for zone in range(frame.grid_size**2):
+        status = frame.target_status[zone][0]
+        if status == 5:
+            print(f"Zone {zone}: {frame.distance_mm[zone][0]} mm")
+        else:
+            print(f"Zone {zone}: status {status}")
 
 
 if __name__ == "__main__":

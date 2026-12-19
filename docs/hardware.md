@@ -91,22 +91,31 @@ raise `ValueError` or `TypeError`.
 
 ## Change the I2C address
 
-Call `sensor.set_i2c_address()` while ranging is stopped. Only the intended
-sensor should respond at the current address. If several sensors share an
-address on the same bus, you can use their [LP pins](gpio.md#control-i2c-with-lp)
-to enable I2C on one sensor at a time. Choose an unused 7-bit address from
-`0x08` to `0x77`.
+Choose an unused 7-bit address from `0x08` to `0x77`. If several sensors
+share an address on the same bus, hold the other sensors'
+[LP pins](gpio.md#control-i2c-with-lp) low before opening the sensor you
+want to configure. Assign it a unique address before enabling the next one.
 
-The [address example](../examples/change_i2c_address.py) switches from
-`0x29` to `0x2a`, verifies the sensor ID, then restores and checks `0x29`.
-Use `--address` if the sensor currently uses a different address.
+To test a new address, run the [address example](../examples/change_i2c_address.py).
+It verifies the sensor ID at `0x2a`, then restores and checks the original
+address. Use `--address` if the current address differs from `0x29`.
 
 ```sh
 python examples/change_i2c_address.py /dev/i2c-7 --test-address 0x2a
 ```
 
-Closing the device leaves the current address in effect. Use that address
-when reopening the sensor. A power cycle restores `0x29`.
+To keep using `0x2a`, call `set_i2c_address()` while ranging is stopped.
+
+```python
+from vl53l8cx import I2C, VL53L8CX
+
+with VL53L8CX.open("/dev/i2c-7", bus=I2C(address=0x29)) as sensor:
+    sensor.set_i2c_address(0x2A)
+```
+
+The new address stays in effect after closing the device. To reopen it,
+pass `bus=I2C(address=0x2a)` to `VL53L8CX.open()`. A power cycle restores
+`0x29`.
 
 ## Troubleshooting
 

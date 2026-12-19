@@ -21,6 +21,9 @@ static bool init_failure;
 static bool start_failure;
 static bool integration_failure;
 static int config_log_fd = -1;
+static int dci_log_fd = -1;
+static uint16_t dci_index;
+static unsigned int decoder_size;
 static int sync_gpio_fd = -1;
 static int notify_fd = -1;
 static int release_fd = -1;
@@ -57,6 +60,24 @@ static int mock_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t *
 static int frame_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
                       uint32_t size)
 {
+    if (reg == VL53L8CX_UI_CMD_STATUS && size == 4) {
+        memset(data, 0, size);
+        data[1] = 3;
+        return 0;
+    }
+    if (reg == VL53L8CX_UI_CMD_START) {
+        /* DCI replies have a four-byte header and big-endian words. */
+        memset(data, 0, size);
+        if (dci_index == VL53L8CX_DCI_ZONE_CONFIG && size == 20) {
+            data[6] = data[7] = platform->ranging_resolution == 16 ? 4 : 8;
+        } else if (dci_index == 0x5440 && size == 24) {
+            /* Each start consumes the fixture's firmware-reported frame size. */
+            return read(platform->fd, data + 14, 2) == 2 ? 0 : EIO;
+        } else if (dci_index != 0xE0C4 || size != 20) {
+            return EPROTO;
+        }
+        return 0;
+    }
     if (reg != 0 || size == 1) {
         return mock_read(platform, reg, data, size);
     }
@@ -78,9 +99,23 @@ static int frame_read(VL53L8CX_Platform *platform, uint16_t reg, uint8_t *data,
     return (uint32_t)received == size ? 0 : EIO;
 }
 
+static int frame_write(VL53L8CX_Platform *platform, uint16_t reg, const uint8_t *data,
+                       uint32_t size)
+{
+    (void)platform;
+    if (reg + size == VL53L8CX_UI_CMD_END + 1 && size >= 12) {
+        if (size == 12) {
+            dci_index = ((uint16_t)data[0] << 8) | data[1];
+        } else if (dci_log_fd >= 0 && write(dci_log_fd, data, size) != size) {
+            return EIO;
+        }
+    }
+    return 0;
+}
+
 static const vl53l8cx_transport_ops frame_transport = {
     .read = frame_read,
-    .write = mock_write,
+    .write = frame_write,
 };
 
 static int mock_open(VL53L8CX_Platform *platform, const char *device)
@@ -104,11 +139,15 @@ static int mock_open(VL53L8CX_Platform *platform, const char *device)
     notify_fd = -1;
     release_fd = -1;
     const char *path = "/dev/null";
-    const char frame_prefix[] = "frame-stream:";
     const vl53l8cx_transport_ops *transport = &mock_transport;
+    dci_log_fd = -1;
+    decoder_size = 0;
+    int offset = 0;
     int unexpected_go2_status;
-    if (strncmp(device, frame_prefix, sizeof(frame_prefix) - 1) == 0) {
-        path = device + sizeof(frame_prefix) - 1;
+    if ((sscanf(device, "frame-stream:%d:%n", &dci_log_fd, &offset) == 1 ||
+         sscanf(device, "decode-frames:%u:%n", &decoder_size, &offset) == 1) &&
+        offset > 0) {
+        path = device + offset;
         transport = &frame_transport;
     } else if (sscanf(device, "stop-unexpected:%d", &unexpected_go2_status) == 1 &&
                (unexpected_go2_status == 0 || unexpected_go2_status == 1)) {
@@ -269,6 +308,8 @@ uint8_t __wrap_vl53l8cx_set_external_sync_pin_enable(VL53L8CX_Configuration *dev
     return VL53L8CX_STATUS_OK;
 }
 
+uint8_t __real_vl53l8cx_start_ranging(VL53L8CX_Configuration *device);
+
 uint8_t __wrap_vl53l8cx_start_ranging(VL53L8CX_Configuration *device)
 {
     trace_setting("start", 0);
@@ -277,12 +318,11 @@ uint8_t __wrap_vl53l8cx_start_ranging(VL53L8CX_Configuration *device)
         return VL53L8CX_STATUS_ERROR;
     }
     if (device->platform.transport == &frame_transport) {
-        /* A two-byte fixture prefix supplies the size negotiated at startup. */
-        uint8_t size[2];
-        if (read(device->platform.fd, size, sizeof(size)) != sizeof(size)) {
-            return VL53L8CX_STATUS_ERROR;
+        if (decoder_size == 0) {
+            return __real_vl53l8cx_start_ranging(device);
         }
-        device->data_read_size = ((uint32_t)size[0] << 8) | size[1];
+        /* Decoder-only fixtures can include synthetic blocks of arbitrary size. */
+        device->data_read_size = decoder_size;
         device->streamcount = UINT8_MAX;
     }
     if (interrupt_start) {
@@ -301,7 +341,7 @@ int __wrap_nanosleep(const struct timespec *request, struct timespec *remaining)
         raise(SIGINT);
         return 0;
     }
-    if (stop_timeout) {
+    if (stop_timeout || dci_log_fd >= 0) {
         return 0;
     }
     if (notify_fd < 0) {

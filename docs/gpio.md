@@ -15,8 +15,9 @@ character device v2 interface.
 
 ## Wait for a frame with INT
 
-With `Pins(interrupt=...)`, `read()` checks for a frame on each falling edge
-and periodically in case it missed an edge.
+With `Pins(interrupt=...)`, `read()` waits for a falling edge and also
+checks periodically for a frame. To verify the INT signal itself, run the
+[GPIO hardware tests](validation.md#optional-gpio-hardware-tests).
 
 **I2C**
 
@@ -51,8 +52,9 @@ python examples/range_sync.py /dev/spidev1.0 --bus spi --gpio-chip /dev/gpiochip
 ## Control I2C with LP
 
 With ranging stopped and `Pins(lp=...)` configured, `set_lp(False)` disables
-I2C communication and `set_lp(True)` restores it. The [LP example](../examples/control_lp.py)
-then reads one frame to check that communication resumed.
+I2C communication and `set_lp(True)` restores it. The
+[LP example](../examples/control_lp.py) checks that ranging resumes after
+LP goes high.
 
 ```sh
 python examples/control_lp.py /dev/i2c-7 --gpio-chip /dev/gpiochip0 --gpio-offset 312

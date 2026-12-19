@@ -4,7 +4,7 @@
 #include <string.h>
 
 #include "sensor.h"
-#include "vl53l8cx_api.h"
+#include "outputs.h"
 
 typedef struct {
     PyObject *sensor_type;
@@ -206,12 +206,20 @@ static PyObject *native_probe(PyObject *module, PyObject *args)
     return result;
 }
 
+#define ADD_OUTPUT(name)                                                               \
+    PyModule_AddIntConstant(module, "VL53L8CX_OUTPUT_" #name, 1U << VL53L8CX_OUT_##name)
+
 static int native_exec(PyObject *module)
 {
     if (PyModule_AddIntMacro(module, VL53L8CX_RANGING_MODE_AUTONOMOUS) < 0 ||
         PyModule_AddIntMacro(module, VL53L8CX_RANGING_MODE_CONTINUOUS) < 0 ||
         PyModule_AddIntMacro(module, VL53L8CX_TARGET_ORDER_STRONGEST) < 0 ||
-        PyModule_AddIntMacro(module, VL53L8CX_TARGET_ORDER_CLOSEST) < 0) {
+        PyModule_AddIntMacro(module, VL53L8CX_TARGET_ORDER_CLOSEST) < 0 ||
+        ADD_OUTPUT(AMBIENT_PER_SPAD) < 0 || ADD_OUTPUT(SPADS_ENABLED) < 0 ||
+        ADD_OUTPUT(TARGET_COUNT) < 0 || ADD_OUTPUT(SIGNAL_PER_SPAD) < 0 ||
+        ADD_OUTPUT(RANGE_SIGMA) < 0 || ADD_OUTPUT(DISTANCE) < 0 ||
+        ADD_OUTPUT(REFLECTANCE) < 0 || ADD_OUTPUT(TARGET_STATUS) < 0 ||
+        PyModule_AddIntMacro(module, VL53L8CX_OUTPUT_ALL) < 0) {
         return -1;
     }
 

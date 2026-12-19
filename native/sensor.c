@@ -1,6 +1,7 @@
 #include <Python.h>
 
 #include "sensor.h"
+#include "outputs.h"
 
 typedef struct {
     PyObject_HEAD
@@ -89,6 +90,7 @@ static PyObject *sensor_start(PyObject *object, PyObject *config)
         !config_uint32(config, "integration_time_ms", &settings.integration_time_ms,
                        &settings.has_integration_time) ||
         !config_uint32(config, "target_order", &settings.target_order, NULL) ||
+        !config_uint32(config, "outputs", &settings.outputs, NULL) ||
         !config_uint32(config, "sharpener_percent", &settings.sharpener_percent,
                        &settings.has_sharpener)) {
         return NULL;
@@ -125,37 +127,68 @@ static PyObject *sensor_start(PyObject *object, PyObject *config)
     Py_RETURN_NONE;
 }
 
+static PyObject *field_values(const vl53l8cx_frame *frame, unsigned int index)
+{
+    _Static_assert(VL53L8CX_NB_TARGET_PER_ZONE == 1, "One target slot per zone");
+    const vl53l8cx_output_field *field = &vl53l8cx_fields[index];
+    const void *values = (const uint8_t *)&frame->data + field->offset;
+    PyObject *zones = PyTuple_New(frame->resolution);
+    if (zones == NULL) {
+        return NULL;
+    }
+    for (Py_ssize_t zone = 0; zone < frame->resolution; zone++) {
+        PyObject *value;
+        switch (field->header & 0xfU) {
+            case 1:
+                value = PyLong_FromLong(((const uint8_t *)values)[zone]);
+                break;
+            case 2:
+                value = PyLong_FromLong(index == VL53L8CX_OUT_DISTANCE
+                                            ? frame->data.distance_mm[zone]
+                                            : ((const uint16_t *)values)[zone]);
+                break;
+            case 4:
+                value = PyLong_FromUnsignedLong(((const uint32_t *)values)[zone]);
+                break;
+            default:
+                Py_DECREF(zones);
+                return PyErr_Format(PyExc_SystemError, "invalid field %s", field->name);
+        }
+        if (value != NULL && field->per_target) {
+            value = Py_BuildValue("(N)", value);
+        }
+        if (value == NULL) {
+            Py_DECREF(zones);
+            return NULL;
+        }
+        PyTuple_SET_ITEM(zones, zone, value);
+    }
+    return zones;
+}
+
 static PyObject *frame_result(const vl53l8cx_frame *frame)
 {
-    Py_ssize_t resolution = frame->resolution;
-    PyObject *distances = PyTuple_New(resolution);
-    PyObject *statuses = PyTuple_New(resolution);
-    PyObject *counts = PyTuple_New(resolution);
-    if (distances == NULL || statuses == NULL || counts == NULL) {
-        goto error;
+    int grid_size = frame->resolution == VL53L8CX_RESOLUTION_4X4 ? 4 : 8;
+    PyObject *result =
+        Py_BuildValue("{s:i,s:i,s:i}", "grid_size", grid_size, "target_slots",
+                      (int)VL53L8CX_NB_TARGET_PER_ZONE, "silicon_temperature_c",
+                      (int)frame->data.silicon_temp_degc);
+    if (result == NULL) {
+        return NULL;
     }
-
-    for (Py_ssize_t zone = 0; zone < resolution; zone++) {
-        PyObject *distance = PyLong_FromLong(frame->distance_mm[zone]);
-        PyObject *status = PyLong_FromLong(frame->target_status[zone]);
-        PyObject *count = PyLong_FromLong(frame->target_count[zone]);
-        if (distance == NULL || status == NULL || count == NULL) {
-            Py_XDECREF(distance);
-            Py_XDECREF(status);
-            Py_XDECREF(count);
-            goto error;
+    for (unsigned int i = 0; i < VL53L8CX_OUTPUT_LIST_SIZE; ++i) {
+        if (frame->outputs & (1U << i)) {
+            PyObject *values = field_values(frame, i);
+            if (values == NULL ||
+                PyDict_SetItemString(result, vl53l8cx_fields[i].name, values) < 0) {
+                Py_XDECREF(values);
+                Py_DECREF(result);
+                return NULL;
+            }
+            Py_DECREF(values);
         }
-        PyTuple_SET_ITEM(distances, zone, distance);
-        PyTuple_SET_ITEM(statuses, zone, status);
-        PyTuple_SET_ITEM(counts, zone, count);
     }
-    return Py_BuildValue("(NNN)", distances, statuses, counts);
-
-error:
-    Py_XDECREF(distances);
-    Py_XDECREF(statuses);
-    Py_XDECREF(counts);
-    return NULL;
+    return result;
 }
 
 static bool check_python_signals(void *context)

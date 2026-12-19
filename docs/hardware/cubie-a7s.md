@@ -41,20 +41,20 @@ wiring above. Apply any changes and reboot.
 | I2C       | Enable TWI7           | `/dev/i2c-7`                |
 | SPI       | Enable spidev on SPI1 | `/dev/spidev1.0`            |
 
-After reboot, [check device access](../hardware.md#check-device-access)
+After reboot, [check device access](../hardware.md#check-device-access),
+[install the driver](../../README.md#installation),
 and [test the connection](../../README.md#check-the-connection).
 [Polling tests on this setup](../validation.md#polling-throughput) recorded
 intermittent read errors on SPI and none on I2C.
 
 ## Auxiliary GPIO on the 30-pin header
 
-The [optional GPIO examples](../gpio.md) use the following offsets on
-`/dev/gpiochip0`.
+The [GPIO examples](../gpio.md) and
+[hardware tests](../validation.md#optional-gpio-hardware-tests) use these
+offsets on `/dev/gpiochip0`.
 
 | Carrier pin | A7S pin | SoC line | GPIO offset | Use |
 | ----------- | ------: | -------- | ----------: | --- |
 | `INT`       |      11 | PB1      |          33 | Frame-ready input to the host (I2C or SPI) |
 | `SYNC`      |      12 | PB5      |          37 | Trigger output from the host (I2C or SPI) |
 | `LP`        |      16 | PJ24     |         312 | I2C enable output from the host. Keep high or released for normal I2C |
-
-[Hardware validation and GPIO tests](../validation.md)

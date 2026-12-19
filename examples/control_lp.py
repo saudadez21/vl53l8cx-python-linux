@@ -1,4 +1,4 @@
-"""Toggle the VL53L8CX LP line and read one frame over I2C."""
+"""Toggle the VL53L8CX LP line and print the second frame over I2C."""
 
 import argparse
 
@@ -32,11 +32,19 @@ def main() -> None:
             print("LP driven high")
 
             sensor.start()
+            sensor.read()  # Skip the first frame.
             frame = sensor.read()
     except (OSError, RuntimeError, ValueError) as exc:
         parser.exit(1, f"{exc}\n")
 
-    print(frame.distance_mm)
+    assert frame.distance_mm is not None
+    assert frame.target_status is not None
+    for zone in range(frame.grid_size**2):
+        status = frame.target_status[zone][0]
+        if status == 5:
+            print(f"Zone {zone}: {frame.distance_mm[zone][0]} mm")
+        else:
+            print(f"Zone {zone}: status {status}")
 
 
 if __name__ == "__main__":

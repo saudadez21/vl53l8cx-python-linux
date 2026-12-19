@@ -34,8 +34,14 @@ readers wait outside the mutex for a timer or INT falling edge. A monotonic
 deadline bounds polling. A session generation counter prevents a pending read
 from consuming a frame after a restart.
 
-The ULD decoder checks blocks against the active zone count while decoding
-distance, status, and target count for one target slot per zone.
+On each `start()`, the ULD configures the sensor's output blocks and
+verifies the frame length reported by the firmware. Configuration and
+decoding share a table of block types and sizes. The decoder rejects
+duplicate, missing, or malformed measurement blocks.
+
+Target status requires the target count to identify empty zones (status
+`255`). The driver reads both blocks when status is selected and exposes
+only the [requested outputs](ranging.md#select-output-fields) in Python.
 
 During externally triggered ranging, the platform pulses SYNC after the MCU
 stop request. If cleanup also fails, the session preserves the first transport
