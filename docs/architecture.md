@@ -21,8 +21,8 @@ addresses and combined `I2C_RDWR` transactions for register reads.
 the register command and payload.
 
 An 8x8 frame with four target slots per zone and `Output.ALL` transfers
-3,220 bytes. Each byte takes nine I2C clock cycles including the
-acknowledgment. At 15 Hz, the frame data alone requires 434,700 clock
+3,364 bytes. Each byte takes nine I2C clock cycles including the
+acknowledgment. At 15 Hz, the frame data alone requires 454,140 clock
 cycles per second, excluding addressing and register commands.
 
 ## Device sessions
@@ -61,6 +61,12 @@ duplicate, missing, or malformed measurement blocks.
 Target status requires the target count to identify empty zones (status
 `255`). The driver reads both blocks when status is selected and exposes
 only the [requested outputs](ranging.md#select-output-fields) in Python.
+
+The [motion indicator](ranging.md#motion-indicator) adds 144 bytes per
+frame, including its block header. The bundled firmware returns the 16
+configured groups at block ID `0xD858` for all slot counts. The ULD's
+multi-target ID `0xCC50` did not return a valid motion block in hardware
+tests.
 
 During externally triggered ranging, the platform pulses SYNC after the MCU
 stop request. If cleanup also fails, the session preserves the first transport

@@ -47,6 +47,18 @@ The test opened the SPI device 20 times and read 120 frames in total
 without a timeout. It covered both grid sizes at 5 Hz using polling
 and INT with SYNC.
 
+## Motion indicator
+
+On I2C and SPI, both grids returned 16 motion groups with one to four
+target slots per zone. Separate register reads confirmed the 4x4 and
+8x8 [group mappings](ranging.md#motion-indicator) and the change from
+a 600 to 1800 mm window back to the default 400 to 1500 mm.
+
+```sh
+VL53L8CX_I2C_DEVICE=/dev/i2c-7 python -m pytest -rs -m hardware -k 'motion or select_outputs'
+VL53L8CX_SPI_DEVICE=/dev/spidev1.0 python -m pytest -rs -m hardware -k 'motion or select_outputs'
+```
+
 ## Sleep and wake
 
 I2C and SPI each completed eight sleep and wake cycles with 4x4 and 8x8

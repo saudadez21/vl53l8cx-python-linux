@@ -55,7 +55,7 @@ class TargetOrder(IntEnum):
 
 
 class Output(IntFlag, boundary=STRICT):
-    """Standard frame fields. Combine flags with the bitwise OR operator."""
+    """Frame fields. Combine flags with the bitwise OR operator."""
 
     DISTANCE = _native.VL53L8CX_OUTPUT_DISTANCE
     TARGET_STATUS = _native.VL53L8CX_OUTPUT_TARGET_STATUS
@@ -65,9 +65,18 @@ class Output(IntFlag, boundary=STRICT):
     SIGNAL_PER_SPAD = _native.VL53L8CX_OUTPUT_SIGNAL_PER_SPAD
     RANGE_SIGMA = _native.VL53L8CX_OUTPUT_RANGE_SIGMA
     REFLECTANCE = _native.VL53L8CX_OUTPUT_REFLECTANCE
+    MOTION = _native.VL53L8CX_OUTPUT_MOTION
 
     DEFAULT = DISTANCE | TARGET_STATUS | TARGET_COUNT
     ALL = _native.VL53L8CX_OUTPUT_ALL
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MotionConfig:
+    """Motion distance window within 400 to 4000 mm, up to 1500 mm wide."""
+
+    min_distance_mm: int = 400
+    max_distance_mm: int = 1500
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -91,10 +100,13 @@ class RangingConfig:
             2**32 - 1. Zero disables periodic compensation.
         outputs: Fields to read from the sensor. Defaults to distance, target
             status, and target count.
+        motion: Distance window for Output.MOTION. None uses 400 to 1500 mm.
 
     Raises:
-        TypeError: The mode, target order, or outputs have the wrong enum type.
-        ValueError: No output fields were selected.
+        TypeError: The mode, target order, outputs, or motion config has the
+            wrong type.
+        ValueError: No fields were selected or motion was configured without
+            selecting Output.MOTION.
     """
 
     grid_size: int = 4
@@ -107,6 +119,7 @@ class RangingConfig:
     xtalk_margin_kcps_per_spad: int = 50
     vhv_repeat_count: int = 0
     outputs: Output = Output.DEFAULT
+    motion: MotionConfig | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, RangingMode):
@@ -117,9 +130,33 @@ class RangingConfig:
             raise TypeError("outputs must be an Output")
         if not self.outputs:
             raise ValueError("outputs must select at least one field")
+        if self.motion is not None:
+            if not isinstance(self.motion, MotionConfig):
+                raise TypeError("motion must be a MotionConfig")
+            if not self.outputs & Output.MOTION:
+                raise ValueError("motion requires Output.MOTION")
 
 
 _DEFAULT_RANGING_CONFIG = RangingConfig()
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class MotionIndicator:
+    """Motion between consecutive frames.
+
+    Attributes:
+        aggregates: Motion intensity per group in ST order.
+        global_indicator_1: First unscaled firmware indicator.
+        global_indicator_2: Second unscaled firmware indicator.
+        status: Firmware motion status.
+        detected_aggregates: Number of groups reporting motion.
+    """
+
+    aggregates: tuple[int, ...]
+    global_indicator_1: int
+    global_indicator_2: int
+    status: int
+    detected_aggregates: int
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -138,6 +175,7 @@ class RangingFrame:
         signal_per_spad_kcps: Signal rate in kcps per SPAD by zone and slot.
         range_sigma_mm: Distance standard deviation in mm by zone and slot.
         reflectance_percent: Estimated reflectance by zone and slot.
+        motion: Group intensities and global motion indicators.
     """
 
     grid_size: int
@@ -151,6 +189,13 @@ class RangingFrame:
     signal_per_spad_kcps: tuple[tuple[int, ...], ...] | None = None
     range_sigma_mm: tuple[tuple[int, ...], ...] | None = None
     reflectance_percent: tuple[tuple[int, ...], ...] | None = None
+    motion: MotionIndicator | None = None
+
+
+def _frame_from_native(data: dict) -> RangingFrame:
+    if "motion" in data:
+        data["motion"] = MotionIndicator(**data["motion"])
+    return RangingFrame(**data)
 
 
 def _pin_arg(
@@ -369,14 +414,14 @@ class VL53L8CX:
                 ranging session changed while waiting.
             OSError: A device error occurred during polling or frame transfer.
         """
-        return RangingFrame(**self._session.read(timeout))
+        return _frame_from_native(self._session.read(timeout))
 
     def try_read(self) -> RangingFrame | None:
         """Make one attempt and return None if a frame is not ready."""
         data = self._session.try_read()
         if data is None:
             return None
-        return RangingFrame(**data)
+        return _frame_from_native(data)
 
     def stop(self) -> None:
         """Stop ranging while keeping the sensor open."""

@@ -10,6 +10,7 @@
 #include <unistd.h>
 
 #include "outputs.h"
+#include "vl53l8cx_plugin_motion_indicator.h"
 #include "vl53l8cx_plugin_xtalk.h"
 
 typedef enum {
@@ -293,7 +294,21 @@ static vl53l8cx_result validate_ranging_config(const vl53l8cx_ranging_config *se
             "xtalk_margin_kcps_per_spad must be between 0 and 10000");
     }
     if (settings->outputs == 0 || (settings->outputs & ~VL53L8CX_OUTPUT_ALL) != 0) {
-        return invalid_argument("outputs must select one or more standard fields");
+        return invalid_argument("outputs must select one or more fields");
+    }
+    if (settings->has_motion_config) {
+        if (!(settings->outputs & (1U << VL53L8CX_OUT_MOTION))) {
+            return invalid_argument("motion requires Output.MOTION");
+        }
+        uint32_t min_mm = settings->motion_min_mm;
+        uint32_t max_mm = settings->motion_max_mm;
+        if (min_mm < 400 || min_mm >= max_mm || max_mm > 4000) {
+            return invalid_argument(
+                "motion requires 400 <= min_distance_mm < max_distance_mm <= 4000");
+        }
+        if (max_mm - min_mm > 1500) {
+            return invalid_argument("motion distance window cannot exceed 1500 mm");
+        }
     }
     return (vl53l8cx_result){0};
 }
@@ -363,6 +378,25 @@ static vl53l8cx_result configure_ranging(VL53L8CX_Configuration *config,
     result = uld_result(config, "set VHV repeat count", status);
     if (result.code != VL53L8CX_OK) {
         return result;
+    }
+
+    if (settings->outputs & (1U << VL53L8CX_OUT_MOTION)) {
+        VL53L8CX_Motion_Configuration motion;
+        status = vl53l8cx_motion_indicator_init(config, &motion, resolution);
+        result = uld_result(config, "initialize motion indicator", status);
+        if (result.code != VL53L8CX_OK) {
+            return result;
+        }
+        if (settings->has_motion_config &&
+            (settings->motion_min_mm != 400 || settings->motion_max_mm != 1500)) {
+            status = vl53l8cx_motion_indicator_set_distance_motion(
+                config, &motion, (uint16_t)settings->motion_min_mm,
+                (uint16_t)settings->motion_max_mm);
+            result = uld_result(config, "set motion distance window", status);
+            if (result.code != VL53L8CX_OK) {
+                return result;
+            }
+        }
     }
 
     if (config->platform.sync_fd >= 0) {

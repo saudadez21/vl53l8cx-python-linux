@@ -13,6 +13,8 @@ from vl53l8cx import (
     SPI,
     VL53L8CX,
     GPIOLine,
+    MotionConfig,
+    MotionIndicator,
     Output,
     Pins,
     RangingConfig,
@@ -107,8 +109,20 @@ def test_switch_grid_and_reopen(connection: tuple[str, I2C | SPI]) -> None:
     assert set(os.listdir("/proc/self/fd")) == before
 
 
+def _check_motion(frame: RangingFrame) -> None:
+    motion = frame.motion
+    assert isinstance(motion, MotionIndicator)
+    assert len(motion.aggregates) == 16
+    assert all(isinstance(value, int) and value >= 0 for value in motion.aggregates)
+    assert 0 <= motion.detected_aggregates <= len(motion.aggregates)
+    assert isinstance(motion.global_indicator_1, int)
+    assert isinstance(motion.global_indicator_2, int)
+    assert isinstance(motion.status, int)
+
+
 def _check_all_outputs(frame: RangingFrame, grid_size: int, slots: int) -> None:
     assert frame.grid_size == grid_size and frame.target_slots == slots
+    _check_motion(frame)
     for values in (
         frame.target_count,
         frame.ambient_per_spad_kcps,
@@ -154,6 +168,7 @@ def test_select_outputs_and_restore_defaults(
             assert frame.target_status is not None
             assert all(len(row) == slots for row in frame.target_status)
             assert frame.target_count is None and frame.distance_mm is None
+            assert frame.motion is None
             sensor.stop()
 
         sensor.start()
@@ -163,6 +178,34 @@ def test_select_outputs_and_restore_defaults(
         assert all(len(row) == slots for row in frame.distance_mm)
         assert frame.target_count is not None and frame.target_status is not None
         assert frame.ambient_per_spad_kcps is None
+        assert frame.motion is None
+
+
+def test_motion_window_and_restart(connection: tuple[str, I2C | SPI]) -> None:
+    device, bus = connection
+    window = MotionConfig(min_distance_mm=600, max_distance_mm=1800)
+    with VL53L8CX.open(device, bus=bus) as sensor:
+        for grid_size in (4, 8):
+            for outputs, motion in (
+                (Output.MOTION, window),
+                (Output.DEFAULT | Output.MOTION, None),
+            ):
+                sensor.start(
+                    RangingConfig(grid_size=grid_size, outputs=outputs, motion=motion)
+                )
+                sensor.read(timeout=2.0)
+                frame = sensor.read(timeout=2.0)
+                assert frame.grid_size == grid_size
+                _check_motion(frame)
+                if outputs == Output.MOTION:
+                    assert frame.distance_mm is None
+                    assert frame.target_count is None
+                    assert frame.target_status is None
+                else:
+                    assert frame.distance_mm is not None
+                    assert frame.target_count is not None
+                    assert frame.target_status is not None
+                sensor.stop()
 
 
 def test_sleep_wake_and_reopen(connection: tuple[str, I2C | SPI]) -> None:

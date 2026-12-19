@@ -111,6 +111,19 @@ static PyObject *sensor_start(PyObject *object, PyObject *config)
     settings.external_sync = sync == Py_True;
     Py_DECREF(sync);
 
+    PyObject *motion = PyObject_GetAttrString(config, "motion");
+    if (motion == NULL) {
+        return NULL;
+    }
+    settings.has_motion_config = motion != Py_None;
+    if (settings.has_motion_config &&
+        (!config_uint32(motion, "min_distance_mm", &settings.motion_min_mm, NULL) ||
+         !config_uint32(motion, "max_distance_mm", &settings.motion_max_mm, NULL))) {
+        Py_DECREF(motion);
+        return NULL;
+    }
+    Py_DECREF(motion);
+
     uint64_t generation;
     vl53l8cx_result result;
     Py_BEGIN_ALLOW_THREADS
@@ -151,7 +164,7 @@ static PyObject *field_value(const vl53l8cx_frame *frame, unsigned int index, si
 static PyObject *zone_value(const vl53l8cx_frame *frame, unsigned int index,
                             size_t zone)
 {
-    if (!vl53l8cx_fields[index].per_target) {
+    if (vl53l8cx_fields[index].layout == VL53L8CX_PER_ZONE) {
         return field_value(frame, index, zone);
     }
 
@@ -171,8 +184,34 @@ static PyObject *zone_value(const vl53l8cx_frame *frame, unsigned int index,
     return targets;
 }
 
+static PyObject *motion_result(const VL53L8CX_ResultsData *data)
+{
+    uint8_t count = data->motion_indicator.nb_of_aggregates;
+    PyObject *aggregates = PyTuple_New(count);
+    if (aggregates == NULL) {
+        return NULL;
+    }
+    for (uint8_t i = 0; i < count; ++i) {
+        PyObject *value = PyLong_FromUnsignedLong(data->motion_indicator.motion[i]);
+        if (value == NULL) {
+            Py_DECREF(aggregates);
+            return NULL;
+        }
+        PyTuple_SET_ITEM(aggregates, i, value);
+    }
+    return Py_BuildValue(
+        "{s:N,s:I,s:I,s:i,s:i}", "aggregates", aggregates, "global_indicator_1",
+        data->motion_indicator.global_indicator_1, "global_indicator_2",
+        data->motion_indicator.global_indicator_2, "status",
+        data->motion_indicator.status, "detected_aggregates",
+        data->motion_indicator.nb_of_detected_aggregates);
+}
+
 static PyObject *field_values(const vl53l8cx_frame *frame, unsigned int index)
 {
+    if (index == VL53L8CX_OUT_MOTION) {
+        return motion_result(&frame->data);
+    }
     PyObject *zones = PyTuple_New(frame->resolution);
     if (zones == NULL) {
         return NULL;

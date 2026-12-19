@@ -33,7 +33,8 @@ measurements. By default, the target with the strongest signal is in slot `0`.
 | `status=  5`   | `frame.target_status[1][0]` | Whether the distance is reliable               |
 | `targets=1`    | `frame.target_count[1]`     | Number of targets detected in this zone        |
 
-For a conservative filter, use only distances with status `5`.
+For a conservative filter, use only distances with status `5` in
+[occupied target slots](#multiple-targets-per-zone).
 
 | Status | How to use the result |
 | ------ | --------------------- |
@@ -177,6 +178,7 @@ print(f"Received a frame with {frame.grid_size}x{frame.grid_size} zones")
 | `vhv_repeat_count` | `0` | Frames between [temperature compensations](calibration.md#ranging-settings), up to `2**32 - 1`. Zero disables periodic compensation |
 | `external_sync`       | `False`                  | `True` requires autonomous mode and a [SYNC GPIO](gpio.md#trigger-a-frame-with-sync) |
 | `outputs`             | `Output.DEFAULT`         | One or more [output fields](#select-output-fields) |
+| `motion`              | `None`                   | [Motion distance window](#motion-indicator) for `Output.MOTION`. Defaults to 400 to 1500 mm |
 
 Autonomous mode uses one integration window per 4x4 frame and four per 8x8
 frame. If integration and processing exceed the requested frame period, the
@@ -244,7 +246,7 @@ rate, slot count, or number of output fields.
 
 Set `outputs` in `RangingConfig` to choose which fields to read.
 `Output.DEFAULT` selects distance, target status, and target count.
-Combine flags with `|` or use `Output.ALL` for all eight fields.
+Combine flags with `|` or use `Output.ALL` for all fields.
 
 This example adds signal strength and estimated distance noise to the
 default fields.
@@ -306,7 +308,64 @@ of counts per second.
 | `Output.SIGNAL_PER_SPAD` | `signal_per_spad_kcps[zone][slot]` | Strength of the reflected signal in kcps per SPAD |
 | `Output.RANGE_SIGMA` | `range_sigma_mm[zone][slot]` | Estimated distance uncertainty in mm. Lower values indicate less noise |
 | `Output.REFLECTANCE` | `reflectance_percent[zone][slot]` | Estimated target reflectance in percent |
+| `Output.MOTION` | `motion.aggregates[group]` | [Motion intensity](#motion-indicator) between consecutive frames |
 
 Reflectance estimates can exceed 100%.
 [ST explains why this can happen](https://community.st.com/imaging-sensors-49/vl53l5cx-ultra-lite-driver-uld-reflectance-value-format-10546)
 in a discussion about the VL53L5CX, another sensor in the same family.
+
+## Motion indicator
+
+The default motion detection range is 400 to 1500 mm. Try moving your
+hand about 1 m in front of the sensor while running the example.
+
+The sensor compares consecutive frames. [`range_motion.py`](../examples/range_motion.py)
+reads two frames and prints one set of motion values.
+
+```sh
+python examples/range_motion.py /dev/i2c-7 --bus i2c
+python examples/range_motion.py /dev/spidev1.0 --bus spi --grid-size 8 --window-mm 600 1800
+```
+
+Example output from a 4x4 I2C run
+
+```text
+Motion (1x1 zones per group):
+    5    10     9     5
+   11     2     6     8
+    3    11     4     9
+    3    13     7     7
+```
+
+Higher values indicate more movement. Sensitivity depends on integration
+time, target distance, and reflectance
+([ST UM3109, section 4.14](https://www.st.com/content/st_com/en/technical-documents/UM3109.html)).
+
+Small nonzero values can occur even when the firmware detects no motion.
+`frame.motion.detected_aggregates` reports how many groups detected motion.
+
+The script prints groups 0 through 15 in numerical order. Group 0 appears
+at the top left of the output and covers the top right of the scene in
+the [zone map](#where-is-zone-0). Each group covers one zone in 4x4 or a
+2x2 block in 8x8. For example, group 0 covers zones 0, 1, 8, and 9 in 8x8.
+
+In Python, select `Output.MOTION` alone or combine it with ranging fields
+to enable motion detection. Use `MotionConfig` to change the detection
+window without affecting distance measurements. The window must satisfy
+`400 <= min_distance_mm < max_distance_mm <= 4000` and span at most 1500 mm.
+
+```python
+from vl53l8cx import VL53L8CX, MotionConfig, Output, RangingConfig
+
+config = RangingConfig(
+    outputs=Output.DEFAULT | Output.MOTION,
+    motion=MotionConfig(min_distance_mm=600, max_distance_mm=1800),
+)
+with VL53L8CX.open("/dev/i2c-7") as sensor:
+    sensor.start(config)
+    sensor.read()
+    frame = sensor.read()
+
+print(frame.motion.aggregates)
+print("Groups with motion:", frame.motion.detected_aggregates)
+```

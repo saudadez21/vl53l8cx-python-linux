@@ -39,9 +39,12 @@ typedef struct {
     uint32_t xtalk_margin_kcps_per_spad;
     uint32_t vhv_repeat_count;
     uint32_t outputs;
+    uint32_t motion_min_mm;
+    uint32_t motion_max_mm;
     bool external_sync;
     bool has_integration_time;
     bool has_sharpener;
+    bool has_motion_config;
 } vl53l8cx_ranging_config;
 
 typedef enum {

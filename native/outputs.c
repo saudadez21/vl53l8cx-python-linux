@@ -6,36 +6,43 @@
 
 /* With four-slot buffers, the ULD header supplies the multi-target block IDs.
  * single_index is the corresponding one-slot ID, or zero for shared IDs. */
-#define FIELD(header, single_index, member, name, per_target)                          \
+#define FIELD(header, single_index, member, name, layout)                              \
     {header,                                                                           \
      single_index,                                                                     \
      offsetof(VL53L8CX_ResultsData, member),                                           \
      sizeof(((VL53L8CX_ResultsData *)0)->member),                                      \
      name,                                                                             \
-     per_target}
+     layout}
 
 const vl53l8cx_output_field vl53l8cx_fields[VL53L8CX_OUTPUT_LIST_SIZE] = {
     [VL53L8CX_OUT_START] = {.header = VL53L8CX_START_BH},
     [VL53L8CX_OUT_METADATA] = {.header = VL53L8CX_METADATA_BH},
     [VL53L8CX_OUT_COMMON] = {.header = VL53L8CX_COMMONDATA_BH},
-    [VL53L8CX_OUT_AMBIENT_PER_SPAD] = FIELD(
-        VL53L8CX_AMBIENT_RATE_BH, 0, ambient_per_spad, "ambient_per_spad_kcps", false),
-    [VL53L8CX_OUT_SPADS_ENABLED] =
-        FIELD(VL53L8CX_SPAD_COUNT_BH, 0, nb_spads_enabled, "spads_enabled", false),
-    [VL53L8CX_OUT_TARGET_COUNT] = FIELD(VL53L8CX_NB_TARGET_DETECTED_BH, 0xDB84,
-                                        nb_target_detected, "target_count", false),
-    [VL53L8CX_OUT_SIGNAL_PER_SPAD] = FIELD(
-        VL53L8CX_SIGNAL_RATE_BH, 0xDBC4, signal_per_spad, "signal_per_spad_kcps", true),
-    [VL53L8CX_OUT_RANGE_SIGMA] = FIELD(VL53L8CX_RANGE_SIGMA_MM_BH, 0xDEC4,
-                                       range_sigma_mm, "range_sigma_mm", true),
-    [VL53L8CX_OUT_DISTANCE] =
-        FIELD(VL53L8CX_DISTANCE_BH, 0xDF44, distance_mm, "distance_mm", true),
+    [VL53L8CX_OUT_AMBIENT_PER_SPAD] =
+        FIELD(VL53L8CX_AMBIENT_RATE_BH, 0, ambient_per_spad, "ambient_per_spad_kcps",
+              VL53L8CX_PER_ZONE),
+    [VL53L8CX_OUT_SPADS_ENABLED] = FIELD(VL53L8CX_SPAD_COUNT_BH, 0, nb_spads_enabled,
+                                         "spads_enabled", VL53L8CX_PER_ZONE),
+    [VL53L8CX_OUT_TARGET_COUNT] =
+        FIELD(VL53L8CX_NB_TARGET_DETECTED_BH, 0xDB84, nb_target_detected,
+              "target_count", VL53L8CX_PER_ZONE),
+    [VL53L8CX_OUT_SIGNAL_PER_SPAD] =
+        FIELD(VL53L8CX_SIGNAL_RATE_BH, 0xDBC4, signal_per_spad, "signal_per_spad_kcps",
+              VL53L8CX_PER_TARGET),
+    [VL53L8CX_OUT_RANGE_SIGMA] =
+        FIELD(VL53L8CX_RANGE_SIGMA_MM_BH, 0xDEC4, range_sigma_mm, "range_sigma_mm",
+              VL53L8CX_PER_TARGET),
+    [VL53L8CX_OUT_DISTANCE] = FIELD(VL53L8CX_DISTANCE_BH, 0xDF44, distance_mm,
+                                    "distance_mm", VL53L8CX_PER_TARGET),
     [VL53L8CX_OUT_REFLECTANCE] = FIELD(VL53L8CX_REFLECTANCE_BH, 0xE044, reflectance,
-                                       "reflectance_percent", true),
+                                       "reflectance_percent", VL53L8CX_PER_TARGET),
     [VL53L8CX_OUT_TARGET_STATUS] =
-        FIELD(VL53L8CX_TARGET_STATUS_BH, 0xE084, target_status, "target_status", true),
-    [VL53L8CX_OUT_MOTION] = {.header = VL53L8CX_MOTION_DETECT_BH,
-                             .single_index = 0xD858},
+        FIELD(VL53L8CX_TARGET_STATUS_BH, 0xE084, target_status, "target_status",
+              VL53L8CX_PER_TARGET),
+    /* With the bundled firmware, 0xD858 reports motion for every slot count.
+     * The ULD's multi-target ID (0xCC50) returns unrelated data. */
+    [VL53L8CX_OUT_MOTION] =
+        FIELD(0xD85808C0U, 0, motion_indicator, "motion", VL53L8CX_FIXED),
 };
 
 uint8_t vl53l8cx_reset_pipeline(VL53L8CX_Configuration *config)
@@ -77,8 +84,9 @@ static uint32_t block_header(const vl53l8cx_output_field *field, uint8_t zones,
         header = ((uint32_t)field->single_index << 16) | (header & 0xffffU);
     }
     /* Leave the ULD's default element count in disabled blocks. */
-    if (field->capacity != 0 && zones != 0) {
-        uint32_t count = field->per_target ? zones * target_slots : zones;
+    if (field->layout != VL53L8CX_FIXED && zones != 0) {
+        uint32_t count =
+            field->layout == VL53L8CX_PER_TARGET ? zones * target_slots : zones;
         header = (header & 0xffff000fU) | (count << 4);
     }
     return header;
@@ -166,5 +174,21 @@ bool vl53l8cx_decode_outputs(const VL53L8CX_Configuration *config,
         }
         cursor += size;
     }
-    return remaining == 0;
+    if (remaining != 0) {
+        return false;
+    }
+    if (config->platform.outputs & (1U << VL53L8CX_OUT_MOTION)) {
+        size_t count = results->motion_indicator.nb_of_aggregates;
+        uint32_t *values = results->motion_indicator.motion;
+        /* The plugin configures a 4x4 group map on both grids. */
+        if (count != 16 ||
+            results->motion_indicator.nb_of_detected_aggregates > count) {
+            return false;
+        }
+        /* ST scales the per-group values only, leaving both global indicators raw. */
+        for (size_t i = 0; i < count; ++i) {
+            values[i] /= 65535U;
+        }
+    }
+    return true;
 }

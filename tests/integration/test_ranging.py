@@ -25,6 +25,8 @@ from vl53l8cx import (
     SPI,
     VL53L8CX,
     GPIOLine,
+    MotionConfig,
+    MotionIndicator,
     Output,
     Pins,
     RangingConfig,
@@ -86,6 +88,7 @@ def native(tmp_path_factory: pytest.TempPathFactory) -> ModuleType:
             "native/i2c.c",
             "native/spi.c",
             "vendor/STSW-IMG040/src/vl53l8cx_api.c",
+            "vendor/STSW-IMG040/src/vl53l8cx_plugin_motion_indicator.c",
             "vendor/STSW-IMG040/src/vl53l8cx_plugin_xtalk.c",
             "tests/native/ranging_mock.c",
             *(f"-Wl,--wrap={symbol}" for symbol in wraps),
@@ -184,6 +187,21 @@ def _wire_frame(
             count = len(raw[flag])
             blocks.append(_block_header(index, count, calcsize(kind)))
             blocks.append(_wire_payload(pack(f"<{count}{kind}", *raw[flag])))
+    if outputs & Output.MOTION:
+        # The fixed block has room for 32 values. Only 16 are active.
+        motion = pack(
+            "<IIBBBx32I",
+            0xFEDCBA98,
+            0x81234567,
+            7,
+            2,
+            16,
+            *(65535 * i + 65534 for i in range(15)),
+            0xFFFFFFFF,
+            *([0xDEADBEEF] * 16),
+        )
+        blocks.append(_block_header(0xD858, 140))
+        blocks.append(_wire_payload(motion))
     return b"".join(blocks) + b"\0\0\x0f\xf0" + frame_id
 
 
@@ -244,6 +262,16 @@ def _assert_frame(
     )
     for flag, actual, expected in fields:
         assert actual == (expected if outputs & flag else None), flag.name
+    if outputs & Output.MOTION:
+        assert frame.motion == MotionIndicator(
+            aggregates=(*range(15), 65537),
+            global_indicator_1=0xFEDCBA98,
+            global_indicator_2=0x81234567,
+            status=7,
+            detected_aggregates=2,
+        )
+    else:
+        assert frame.motion is None
 
 
 def _dci_records(trace: bytes) -> Iterator[tuple[int, bytes]]:
@@ -291,7 +319,12 @@ def _assert_output_writes(
             mask |= 1 << bit
             count = zones if flag & per_zone else zones * slots
             assert header == _block_header(index, count, calcsize(kind))
-    assert headers[-4:] == pack(">I", 0xD85808C0 if slots == 1 else 0xCC5008C0)
+    assert headers[-4:] == pack(">I", 0xD85808C0)
+    if outputs & Output.MOTION:
+        mask |= 1 << 11
+        assert 0xBFAC in writes
+    else:
+        assert 0xBFAC not in writes
     assert writes[0xD968] == pack(">II", size, 13)
     assert writes[0xD970] == pack(">IIII", mask, 0, 0, 0xC0000000)
 
@@ -301,7 +334,7 @@ def _assert_output_writes(
     ("slots", "outputs", "size4", "size8"),
     [
         (1, Output.DEFAULT, 128, 320),
-        (1, Output.ALL, 388, 1300),
+        (1, Output.ALL, 532, 1444),
         (1, Output.AMBIENT_PER_SPAD, 120, 312),
         (1, Output.SPADS_ENABLED, 120, 312),
         (1, Output.TARGET_COUNT, 72, 120),
@@ -310,10 +343,13 @@ def _assert_output_writes(
         (1, Output.DISTANCE, 88, 184),
         (1, Output.REFLECTANCE, 72, 120),
         (1, Output.TARGET_STATUS, 92, 188),
+        (1, Output.MOTION, 196, 196),
+        (1, Output.DEFAULT | Output.MOTION, 272, 464),
         (1, Output.DEFAULT | Output.SIGNAL_PER_SPAD | Output.RANGE_SIGMA, 232, 712),
-        (2, Output.ALL, 548, 1940),
-        (3, Output.ALL, 708, 2580),
-        (4, Output.ALL, 868, 3220),
+        (2, Output.ALL, 692, 2084),
+        (3, Output.ALL, 852, 2724),
+        (4, Output.ALL, 1012, 3364),
+        (4, Output.MOTION, 196, 196),
         (4, Output.DEFAULT, 272, 896),
         (3, Output.TARGET_STATUS, 124, 316),
         (4, Output.DISTANCE, 184, 568),
@@ -353,6 +389,91 @@ def test_output_selection_and_restart(
         sensor.start()
         _assert_output_writes(log.read_bytes(), 16, Output.DEFAULT, len(default), slots)
         _assert_frame(sensor.read(timeout=0), 4, slots=slots)
+
+
+@pytest.mark.parametrize("default", [None, MotionConfig()])
+def test_motion_window_and_group_map_on_restart(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path, default: MotionConfig | None
+) -> None:
+    path = tmp_path / "dci"
+    first = _wire_frame(64, 1, Output.MOTION)
+    second = _wire_frame(16, 1, Output.MOTION)
+    with (
+        path.open("wb") as log,
+        open_sensor(
+            _frame_device(
+                tmp_path / "frames",
+                len(first),
+                first,
+                pack(">H", len(second)),
+                second,
+                dci_fd=log.fileno(),
+            )
+        ) as sensor,
+    ):
+        sensor.start(
+            RangingConfig(
+                grid_size=8,
+                outputs=Output.MOTION,
+                motion=MotionConfig(min_distance_mm=2500, max_distance_mm=4000),
+            )
+        )
+        _assert_frame(sensor.read(timeout=0), 8, Output.MOTION)
+        sensor.stop()
+        sensor.start(RangingConfig(outputs=Output.MOTION, motion=default))
+        _assert_frame(sensor.read(timeout=0), 4, Output.MOTION)
+
+    # Undo the DCI word swap to inspect ST's motion configuration structure.
+    initial, custom, restored = [
+        _wire_payload(data)
+        for index, data in _dci_records(path.read_bytes())
+        if index == 0xBFAC
+    ]
+    assert len(initial) == len(custom) == len(restored) == 156
+    mapping = bytes(4 * (y // 2) + x // 2 for y in range(8) for x in range(8))
+    assert initial[28:92] == custom[28:92] == mapping
+    assert restored[28:92] == bytes(range(16)) + b"\xff" * 48
+    # Reference bin offset, feature length and group count.
+    assert unpack("<i15xBB", initial[:21]) == (13633, 9, 16)
+    assert unpack("<i15xBB", custom[:21]) == (128246, 12, 16)
+    assert restored[:28] == initial[:28]
+
+
+@pytest.mark.parametrize("failed_write", [1, 2], ids=["init", "window"])
+def test_motion_configuration_failure_allows_retry(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path, failed_write: int
+) -> None:
+    frame = _wire_frame(16, 1, Output.MOTION)
+    path = tmp_path / "frames"
+    path.write_bytes(pack(">H", len(frame)) + frame)
+    config = RangingConfig(
+        outputs=Output.MOTION, motion=MotionConfig(max_distance_mm=1900)
+    )
+    with open_sensor(f"motion-fault:{failed_write}:{path}") as sensor:
+        with pytest.raises(OSError) as error:
+            sensor.start(config)
+        assert error.value.errno == errno.EREMOTEIO
+        sensor.start(config)
+        _assert_frame(sensor.read(timeout=0), 4, Output.MOTION)
+
+
+def test_motion_first_frame_with_four_target_slots(
+    open_sensor: Callable[..., VL53L8CX], tmp_path: Path
+) -> None:
+    frame = bytearray(_wire_frame(16, 1, Output.MOTION, slots=4))
+    # The first frame has 16 groups even before any movement is reported.
+    frame[48:188] = _wire_payload(pack("<IIBBBx128x", 0, 0, 3, 0, 16))
+    device = _frame_device(tmp_path / "frames", len(frame), bytes(frame))
+    with open_sensor(device, target_slots=4) as sensor:
+        sensor.start(RangingConfig(outputs=Output.MOTION))
+        motion = sensor.read(timeout=0).motion
+        assert motion == MotionIndicator(
+            aggregates=(0,) * 16,
+            global_indicator_1=0,
+            global_indicator_2=0,
+            status=3,
+            detected_aggregates=0,
+        )
 
 
 def test_open_sessions_keep_independent_target_slots(
@@ -514,6 +635,43 @@ def test_xtalk_and_vhv_require_integers(
         sensor.start(RangingConfig(**{field: True}))
 
 
+def test_motion_window_validation_before_writes(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path
+) -> None:
+    path = tmp_path / "calls"
+    with (
+        path.open("w") as calls,
+        open_sensor(f"config-log:{calls.fileno()}:0") as sensor,
+    ):
+        for low, high in (
+            (399, 1500),
+            (2501, 4001),
+            (400, 1901),
+            (500, 500),
+            (600, 500),
+            (400 + 65536, 1500),
+            (400, 1500 + 65536),
+        ):
+            with pytest.raises(ValueError):
+                motion = MotionConfig(min_distance_mm=low, max_distance_mm=high)
+                sensor.start(RangingConfig(outputs=Output.MOTION, motion=motion))
+        for field in ("min_distance_mm", "max_distance_mm"):
+            with pytest.raises(TypeError):
+                motion = MotionConfig(**{field: True})
+                sensor.start(RangingConfig(outputs=Output.MOTION, motion=motion))
+        assert path.read_text() == ""
+
+
+def test_native_rejects_motion_config_without_motion_output(native: ModuleType) -> None:
+    config = SimpleNamespace(**asdict(RangingConfig()))
+    config.motion = MotionConfig()
+    with (
+        closing(native.open("not-ready", "i2c", 0x29, 1)) as session,
+        pytest.raises(ValueError, match="motion"),
+    ):
+        session.start(config)
+
+
 def test_external_sync_requires_bool(open_sensor: Callable[[str], VL53L8CX]) -> None:
     with (
         open_sensor("not-ready") as sensor,
@@ -537,7 +695,7 @@ def test_native_rejects_truncated_enum_values(
         session.start(config)
 
 
-@pytest.mark.parametrize("value", [0, 7, 1 << 11, (1 << 80) | int(Output.DEFAULT)])
+@pytest.mark.parametrize("value", [0, 7, 1 << 12, (1 << 80) | int(Output.DEFAULT)])
 def test_native_rejects_invalid_output_mask(
     native: ModuleType, tmp_path: Path, value: int
 ) -> None:
@@ -1014,6 +1172,31 @@ def test_rejects_wrong_target_count_block_id(
         _wire_frame(16, 2, Output.TARGET_COUNT, slots),
         outputs=Output.TARGET_COUNT,
         slots=slots,
+    )
+
+
+@pytest.mark.parametrize(
+    ("offset", "data"),
+    [
+        pytest.param(44, _block_header(0xCC50, 140), id="wrong-motion-id"),
+        pytest.param(44, _block_header(0xD858, 35, 4), id="wrong-type"),
+        pytest.param(57, b"\x00\x00", id="empty-group-map"),
+        pytest.param(57, b"\x0f", id="wrong-group-count"),
+        pytest.param(57, b"\x21", id="too-many-aggregates"),
+        pytest.param(58, b"\x11", id="too-many-detected"),
+    ],
+)
+def test_rejects_damaged_motion_block(
+    open_sensor: Callable[[str], VL53L8CX], tmp_path: Path, offset: int, data: bytes
+) -> None:
+    damaged = bytearray(_wire_frame(16, 1, Output.MOTION))
+    damaged[offset : offset + len(data)] = data
+    _assert_recovers_from_damaged_frame(
+        open_sensor,
+        tmp_path,
+        bytes(damaged),
+        _wire_frame(16, 2, Output.MOTION),
+        outputs=Output.MOTION,
     )
 
 
